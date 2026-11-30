@@ -88,6 +88,15 @@ class RecognitionTests(unittest.TestCase):
                 self.assertEqual(set(probabilities), set(alphabet))
                 self.assertAlmostEqual(sum(probabilities.values()), 1)
 
+    def test_automatic_digit_scores_match_digit_mode(self):
+        strokes = [[(3*x, 3*y) for x, y in stroke] for stroke in DEMO["7"][1]]
+        digits = GROUPS["Цифры"]
+        automatic = self.model.predict_probabilities(strokes)
+        restricted = self.model.predict_probabilities(strokes, digits)
+        digit_mass = sum(automatic[digit] for digit in digits)
+        for digit in digits:
+            self.assertAlmostEqual(automatic[digit] / digit_mass, restricted[digit])
+
     def test_window_recognize_and_clear(self):
         window = MainWindow()
         window.show()
@@ -110,11 +119,10 @@ class RecognitionTests(unittest.TestCase):
                 self.assertNotIn(label, window.probability_rows)
                 continue
             digit_label, value = window.probability_rows[label]
-            self.assertEqual(digit_label.isVisible(), probability > 0.01)
-            self.assertEqual(value.isVisible(), probability > 0.01)
-            if value.isVisible():
-                shown = value.text().removesuffix(" %").replace(",", ".")
-                self.assertAlmostEqual(float(shown), 100 * probability, delta=0.005)
+            self.assertTrue(digit_label.isVisible())
+            self.assertTrue(value.isVisible())
+            shown = value.text().removesuffix(" %").replace(",", ".")
+            self.assertAlmostEqual(float(shown), 100 * probability, delta=0.005)
         clear = next(button for button in window.findChildren(QPushButton)
                      if button.text() == "Очистить")
         QTest.mouseClick(clear, Qt.MouseButton.LeftButton)

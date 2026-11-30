@@ -12,6 +12,10 @@ def writer_records(archive: Path, split: str):
             continue
         _, label, session = line.split()
         count = int(next(lines).split()[1])
+        if not label.isascii() or not session.startswith(split + "_"):
+            for _ in range(count):
+                next(lines)
+            continue
         # Convert tablet ink units to canvas pixels at 16 px/mm.
         units_per_mm = 152 if "_UPV_" in session else 100
         strokes = []
@@ -19,8 +23,7 @@ def writer_records(archive: Path, split: str):
             fields = next(lines).split("#", 1)[1].split()
             coords = [int(value) * 16 / units_per_mm for value in fields]
             strokes.append(list(zip(coords[::2], coords[1::2])))
-        if label.isascii() and session.startswith(split + "_"):
-            yield session.rsplit("-", 1)[0], label, strokes
+        yield session.rsplit("-", 1)[0], label, strokes
 
 
 def records(archive: Path, split: str):

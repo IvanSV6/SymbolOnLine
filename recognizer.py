@@ -139,7 +139,12 @@ class Recognizer:
         if alphabet == SYMBOLS:
             # The combined model estimates P(digit). The specialist supplies P(class | digit).
             digit_mass = sum(probabilities[digit] for digit in digits)
-            digit_scores = self._scores(image, self.digit_weights)
+            try:
+                digit_image = rasterize(strokes)
+            except ValueError:
+                # Digit normalization with min_span=0 rejects drawings made only of taps.
+                digit_image = image
+            digit_scores = self._scores(digit_image, self.digit_weights)
             digit_probs = self._probabilities(digit_scores, self.digit_weights["labels"], digits)
             probabilities.update({digit: digit_mass * p for digit, p in digit_probs.items()})
         return probabilities

@@ -1,0 +1,108 @@
+"""Fit the trajectory GRU and its separate positional correction on CPU."""
+import argparse
+from copy import deepcopy
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn.utils.rnn import pad_sequence
+
+from recognizer import SYMBOLS, SYMBOL_MIN_SPAN, WRITING_GUIDES, guide_features
+from training import pendigits, uji
+from trajectory import MODEL, STEP, TrajectoryRecognizer, trajectory_features
+
+
+class Network(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.gru = nn.GRU(5, 64, batch_first=True)
+        self.head = nn.Linear(64, len(SYMBOLS))
+
+    def forward(self, sequences):
+        padded = pad_sequence(sequences, batch_first=True)
+        states, _ = self.gru(padded)
+        return self.head(states[range(len(sequences)), [len(s) - 1 for s in sequences]])
+
+
+def train(pen_archive, uji_archive, output):
+    torch.manual_seed(189)
+    torch.set_num_threads(2)
+    rng = np.random.default_rng(189)
+    rows = [(w, label, s) for w, label, s in uji.writer_records(uji_archive, "trn")
+            if label in SYMBOLS]
+    writers = sorted({w for w, _, _ in rows})
+    validation_writers = set(rng.choice(writers, 8, replace=False))
+    fit = [i for i, (w, _, _) in enumerate(rows) if w not in validation_writers]
+    valid = [i for i, (w, _, _) in enumerate(rows) if w in validation_writers]
+    geometry = torch.tensor(np.stack([guide_features(s, WRITING_GUIDES) for _, _, s in rows]))
+    pen_start = len(rows)
+    rows.extend((None, str(label), s) for _, label, s in pendigits.records(pen_archive, "tra"))
+    sequences = [torch.from_numpy(trajectory_features(s)) for _, _, s in rows]
+    labels = torch.tensor([SYMBOLS.index(label) for _, label, _ in rows])
+    model = Network()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.003)
+    loss_fn = nn.CrossEntropyLoss()
+
+    @torch.no_grad()
+    def predict(indices):
+        return torch.cat([model([sequences[i] for i in indices[j:j+128]])
+                          for j in range(0, len(indices), 128)])
+
+    best = -1
+    for epoch in range(48):
+        if epoch in (32, 42):
+            optimizer.param_groups[0]["lr"] *= 0.4
+        pen = rng.choice(np.arange(pen_start, len(rows)), min(1200, len(rows)-pen_start), replace=False)
+        order = rng.permutation(np.r_[fit, pen])
+        # Group similar lengths within random pools to limit padding.
+        for pool in np.array_split(order, 6):
+            ordered = sorted(pool, key=lambda i: len(sequences[i]))
+            for start in range(0, len(ordered), 96):
+                batch = ordered[start:start+96]
+                optimizer.zero_grad()
+                loss_fn(model([sequences[i] for i in batch]), labels[batch]).backward()
+                nn.utils.clip_grad_norm_(model.parameters(), 5)
+                optimizer.step()
+        count = (predict(valid).argmax(1) == labels[valid]).sum().item()
+        if count > best:
+            best, best_epoch, checkpoint = count, epoch + 1, deepcopy(model.state_dict())
+        if (epoch + 1) % 4 == 0:
+            print(f"Epoch {epoch+1}: {count}/{len(valid)}", flush=True)
+
+    model.load_state_dict(checkpoint)
+    base = predict(list(range(pen_start)))
+    guide = nn.Sequential(nn.Linear(2, 24), nn.ReLU(), nn.Linear(24, len(SYMBOLS)))
+    nn.init.zeros_(guide[2].weight)
+    nn.init.zeros_(guide[2].bias)
+    optimizer = torch.optim.AdamW(guide.parameters(), lr=0.004)
+    for _ in range(100):
+        for batch in np.array_split(rng.permutation(fit), 39):
+            correction = guide(geometry[batch])
+            loss = loss_fn(base[batch] + correction, labels[batch]) + 0.001 * correction.square().mean()
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+    with torch.no_grad():
+        delta = guide(geometry[valid])
+        strength = max((0, 0.25, 0.5, 1), key=lambda k:
+                       ((base[valid] + k * delta).argmax(1) == labels[valid]).sum().item())
+    weights = {k: v.numpy() for k, v in checkpoint.items()}
+    weights.update({"guide." + k: v.numpy() for k, v in guide.state_dict().items()})
+    np.savez_compressed(output, **weights, strength=np.float32(strength), labels=list(SYMBOLS),
+                        min_span=SYMBOL_MIN_SPAN, step=STEP)
+    exported = TrajectoryRecognizer(output)
+    for i in valid[::13]:
+        np.testing.assert_allclose(exported.scores(sequences[i].numpy()), base[i].numpy(),
+                                   rtol=2e-4, atol=2e-4)
+    print(f"Best epoch {best_epoch}, validation {best}/{len(valid)}, guide strength {strength}")
+    print("Validation writers:", ", ".join(sorted(validation_writers)))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pendigits", type=Path)
+    parser.add_argument("uji", type=Path)
+    parser.add_argument("--output", type=Path, default=MODEL)
+    args = parser.parse_args()
+    train(args.pendigits, args.uji, args.output)

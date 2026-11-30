@@ -7,10 +7,40 @@ from types import ModuleType
 
 import numpy as np
 
+from hybrid import HybridRecognizer
 from recognizer import GROUPS, SYMBOLS, WRITING_GUIDES, Recognizer
 from samples import DEMO
 from training.pendigits import records
 from training import uji
+from trajectory import TrajectoryRecognizer
+
+
+def compare_models(archive):
+    image, trajectory = Recognizer(), TrajectoryRecognizer()
+    models = [("image", image), ("trajectory", trajectory), ("hybrid", HybridRecognizer(image, trajectory))]
+    groups = {c: name for name, alphabet in GROUPS.items() if alphabet != SYMBOLS for c in alphabet}
+    totals, correct, errors = Counter(), Counter(), Counter()
+    for label, strokes in uji.records(archive, "tst"):
+        if label not in groups:
+            continue
+        group = groups[label]
+        totals[group] += 1
+        for name, model in models:
+            for mode, guides in [("free", None), ("guided", WRITING_GUIDES)]:
+                probs = model.predict_probabilities(strokes, guides=guides)
+                answer = max(probs, key=probs.get)
+                correct[name, mode, group] += answer == label
+                if answer != label:
+                    errors[name, mode, label, answer] += 1
+    print("Group / count / image free / image guided / trajectory free / trajectory guided / hybrid free / hybrid guided")
+    for group, n in totals.items():
+        print(group, n, *(correct[name, mode, group] for name, _ in models for mode in ("free", "guided")))
+    for name, _ in models:
+        for mode in ("free", "guided"):
+            pairs = Counter({(label, answer): n for (m, g, label, answer), n in errors.items()
+                             if (m, g) == (name, mode)})
+            print(name, mode, sum(correct[name, mode, g] for g in totals), "/", totals.total(),
+                  pairs.most_common(5))
 
 
 def baseline():
@@ -44,10 +74,14 @@ def compare_guides(archive):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive")
+    parser.add_argument("--compare-models", action="store_true", help="Compare all classifiers on UJI test writers")
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--uji", action="store_true", help="Evaluate all supported ASCII characters on UJI test writers")
     parser.add_argument("--compare-guides", action="store_true", help="Compare free and guided writing on UJI test writers")
     args = parser.parse_args()
+    if args.compare_models:
+        compare_models(args.archive)
+        raise SystemExit(0)
     if args.compare_guides:
         if args.baseline:
             parser.error("The baseline only supports Pendigits")
@@ -60,9 +94,15 @@ if __name__ == "__main__":
         totals, automatic, restricted = Counter(), Counter(), Counter()
         for label, strokes in uji.records(args.archive, "tst"):
             group = next(name for name, alphabet in GROUPS.items() if alphabet != SYMBOLS and label in alphabet)
+            alphabet = GROUPS[group]
+            probabilities = model.predict_probabilities(strokes)
             totals[group] += 1
-            automatic[group] += model.predict(strokes) == label
-            restricted[group] += model.predict(strokes, GROUPS[group]) == label
+            automatic[group] += max(probabilities, key=probabilities.__getitem__) == label
+            if alphabet == digits:
+                prediction = model.predict(strokes, digits)
+            else:
+                prediction = max(alphabet, key=probabilities.__getitem__)
+            restricted[group] += prediction == label
         print("Group / count / correct (auto) / correct (group)")
         for group, count in totals.items():
             print(group, count, automatic[group], restricted[group])

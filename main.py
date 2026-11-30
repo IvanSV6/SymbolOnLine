@@ -7,7 +7,9 @@ from PySide6.QtWidgets import (
     QScrollArea, QVBoxLayout, QWidget,
 )
 
+from hybrid import HybridRecognizer
 from recognizer import GROUPS, WRITING_GUIDES, Point, Recognizer, draw_stroke
+from trajectory import TrajectoryRecognizer
 
 
 WORKSPACE_STYLE = """
@@ -122,6 +124,8 @@ class MainWindow(QWidget):
         self.setWindowTitle("Распознавание символов")
         self.setStyleSheet(WORKSPACE_STYLE)
         self.recognizer = Recognizer()
+        self.trajectory_recognizer = None
+        self.hybrid_recognizer = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 18, 24, 22)
         layout.setSpacing(10)
@@ -129,22 +133,26 @@ class MainWindow(QWidget):
         heading.setObjectName("heading")
         layout.addWidget(heading)
         options = QHBoxLayout()
-        instruction = QLabel("Нарисуйте букву, цифру или знак. Для точки щёлкните мышью.")
+        instruction = QLabel("Нарисуйте букву, цифру или знак")
         instruction.setObjectName("instruction")
         instruction.setWordWrap(True)
         options.addWidget(instruction, 1)
         self.guide_toggle = QCheckBox("Разлиновка")
         self.guide_toggle.setChecked(True)
         options.addWidget(self.guide_toggle)
+        model_label = QLabel("Модель")
+        self.model = QComboBox()
+        self.model.setAccessibleName("Модель распознавания")
+        self.model.addItems(["По изображению", "По траектории", "Гибридная"])
+        model_label.setBuddy(self.model)
+        options.addWidget(model_label)
+        options.addWidget(self.model)
         self.group = QComboBox()
         self.group.setAccessibleName("Группа символов")
         for name, alphabet in GROUPS.items():
             self.group.addItem(name, alphabet)
         options.addWidget(self.group)
         layout.addLayout(options)
-        self.guide_hint = QLabel("Пишите строчные между линиями, прописные — выше верхней линии.")
-        self.guide_hint.setWordWrap(True)
-        layout.addWidget(self.guide_hint)
 
         body = QHBoxLayout()
         body.setSpacing(20)
@@ -216,6 +224,7 @@ class MainWindow(QWidget):
         clear.clicked.connect(self.canvas.clear)
         self.canvas.changed.connect(self.reset_result)
         self.group.currentIndexChanged.connect(self.recognition_options_changed)
+        self.model.currentIndexChanged.connect(self.change_model)
         self.guide_toggle.toggled.connect(self.toggle_guides)
 
         self.reset_result()
@@ -229,7 +238,6 @@ class MainWindow(QWidget):
     def toggle_guides(self, enabled: bool) -> None:
         self.canvas.guides = WRITING_GUIDES if enabled else None
         self.canvas.update()
-        self.guide_hint.setVisible(enabled)
         self.recognition_options_changed()
 
     def recognition_options_changed(self) -> None:
@@ -238,12 +246,25 @@ class MainWindow(QWidget):
         else:
             self.reset_result()
 
+    def change_model(self, index: int) -> None:
+        if index in (1, 2) and self.trajectory_recognizer is None:
+            try:
+                self.trajectory_recognizer = TrajectoryRecognizer()
+                self.hybrid_recognizer = HybridRecognizer(self.recognizer, self.trajectory_recognizer)
+            except (ValueError, OSError) as error:
+                self.model.setCurrentIndex(0)
+                self.status.setText(f"Не удалось загрузить модель траектории. {error}")
+                return
+        self.recognition_options_changed()
+
     def recognize(self) -> None:
         try:
-            probabilities = self.recognizer.predict_probabilities(
+            models = (self.recognizer, self.trajectory_recognizer, self.hybrid_recognizer)
+            recognizer = models[self.model.currentIndex()]
+            probabilities = recognizer.predict_probabilities(
                 self.canvas.strokes, self.group.currentData(), guides=self.canvas.guides
             )
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             self.reset_result()
             self.status.setText(str(error))
             return

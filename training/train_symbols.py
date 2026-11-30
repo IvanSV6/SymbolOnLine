@@ -12,6 +12,12 @@ from training import pendigits, uji
 from training.train import Network, augment
 
 
+def slanted_image(strokes, slope):
+    # Shear all strokes together before fitting the bounding box to the raster.
+    drawing = [[(x + slope * y, y) for x, y in stroke] for stroke in strokes]
+    return rasterize(drawing, min_span=SYMBOL_MIN_SPAN)
+
+
 def train(pen_archive, uji_archive, output):
     torch.manual_seed(189)
     torch.set_num_threads(4)
@@ -34,6 +40,10 @@ def train(pen_archive, uji_archive, output):
                 in pendigits.records(pen_archive, "tra") if writer <= 25)
     images = np.stack([rasterize(s, min_span=SYMBOL_MIN_SPAN) for _, s in data])
     x = torch.from_numpy(images)[:, None]
+    slanted = torch.from_numpy(np.stack([
+        [slanted_image(s, direction * rng.uniform(0.35, 1.0)) for _, s in data]
+        for direction in (-1, 1)
+    ]))[:, :, None]
     y = torch.tensor([SYMBOLS.index(label) for label, _ in data])
     model = Network(classes=len(SYMBOLS), channels=24, features=160)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.002)
@@ -43,9 +53,14 @@ def train(pen_archive, uji_archive, output):
         # Rotate the extra digit examples so they do not swamp the letter and mark classes.
         pen = torch.randperm(len(data) - fixed_count)[:1200] + fixed_count
         indices = torch.cat((torch.arange(fixed_count), pen))
-        for batch in indices[torch.randperm(len(indices))].split(128):
+        # Keep every original example and add one slanted example per two originals.
+        extra = indices[torch.randperm(len(indices))[:len(indices) // 2]]
+        directions = torch.randint(2, (len(extra),))
+        epoch_images = torch.cat((x[indices], slanted[directions, extra]))
+        epoch_labels = torch.cat((y[indices], y[extra]))
+        for batch in torch.randperm(len(epoch_labels)).split(128):
             optimizer.zero_grad()
-            loss = F.cross_entropy(model(augment(x[batch])), y[batch])
+            loss = F.cross_entropy(model(augment(epoch_images[batch])), epoch_labels[batch])
             loss.backward()
             optimizer.step()
         schedule.step()
