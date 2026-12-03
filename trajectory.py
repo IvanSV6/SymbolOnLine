@@ -1,12 +1,10 @@
 """Online symbol recognition from ordered pen trajectories."""
-from pathlib import Path
-
 import numpy as np
 
-from recognizer import (FREE_SYMBOLS, PUNCTUATION, SYMBOL_MIN_SPAN, SYMBOLS, Recognizer,
+from recognizer import (FREE_SYMBOLS, MODELS_DIR, PUNCTUATION, SYMBOL_MIN_SPAN, SYMBOLS, Recognizer,
                         free_case_scores, guide_features, normalized_strokes)
 
-MODEL = Path(__file__).with_name("trajectory.npz")
+MODEL = MODELS_DIR / "trajectory.npz"
 STEP = 1 / 32
 
 

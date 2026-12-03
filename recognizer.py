@@ -13,8 +13,9 @@ from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF
 type Point = tuple[float, float]
 type Strokes = Sequence[Sequence[Point]]
 
-MODEL = Path(__file__).with_name("symbols.npz")
-GUIDE_MODEL = Path(__file__).with_name("guides.npz")
+MODELS_DIR = Path(__file__).with_name("models")
+MODEL = MODELS_DIR / "symbols.npz"
+GUIDE_MODEL = MODELS_DIR / "guides.npz"
 WRITING_GUIDES = (120.0, 203.2)
 PUNCTUATION = """.,;:?!'"()%-@$<>"""
 SYMBOL_MIN_SPAN = 60
