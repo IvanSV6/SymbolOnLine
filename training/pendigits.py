@@ -8,6 +8,12 @@ import zipfile
 from recognizer import Strokes
 
 
+def canvas_coordinates(strokes: Strokes):
+    """Map the 500-unit box to the UJI canvas scale after flipping the Y axis."""
+    scale = 326.4 / 500
+    return [[(x * scale, (y + 500) * scale) for x, y in stroke] for stroke in strokes]
+
+
 def records(archive: Path, split: str) -> Iterator[tuple[int, int, Strokes]]:
     with zipfile.ZipFile(archive) as source:
         packed = source.read(f"pendigits-orig.{split}.Z")

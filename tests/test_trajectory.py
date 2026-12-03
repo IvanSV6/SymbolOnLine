@@ -9,11 +9,37 @@ from PySide6.QtWidgets import QApplication, QPushButton
 from main import MainWindow
 from hybrid import HybridRecognizer, TRAJECTORY_WEIGHT
 from recognizer import Recognizer
-from recognizer import GROUPS, PUNCTUATION, SYMBOLS, WRITING_GUIDES
+from recognizer import FREE_SYMBOLS, GROUPS, PUNCTUATION, SYMBOLS, WRITING_GUIDES, answer_probabilities
 from trajectory import TrajectoryRecognizer, trajectory_features
 
 
 class TrajectoryTests(unittest.TestCase):
+    def test_learned_free_head_routes_only_free_auto_mode(self):
+        image, trajectory = Recognizer(), TrajectoryRecognizer()
+        for model in (image, trajectory):
+            width = model.weights["head.weight"].shape[1]
+            head = np.zeros(len(FREE_SYMBOLS))
+            head[FREE_SYMBOLS.index("Z")] = 10
+            model.weights.update({
+                "free.labels": np.array(list(FREE_SYMBOLS)),
+                "free.head.weight": np.zeros((len(FREE_SYMBOLS), width)),
+                "free.head.bias": head,
+                "free.hidden.weight": np.zeros((1, width)),
+                "free.hidden.bias": np.zeros(1),
+                "free.output.weight": np.zeros((len(FREE_SYMBOLS), 1)),
+                "free.output.bias": np.zeros(len(FREE_SYMBOLS)),
+            })
+        strokes = [[(20, 33), (75, 40), (36, 110)]]
+        for model in (image, trajectory, HybridRecognizer(image, trajectory)):
+            with self.subTest(model=type(model).__name__):
+                free = answer_probabilities(model, strokes)
+                self.assertEqual(set(free), set(FREE_SYMBOLS))
+                self.assertEqual(max(free, key=free.get), "Z")
+                self.assertAlmostEqual(sum(free.values()), 1)
+                for alphabet, guides in ((SYMBOLS, WRITING_GUIDES), (GROUPS["a–z"], None)):
+                    expected = model.predict_probabilities(strokes, alphabet, guides=guides)
+                    self.assertEqual(answer_probabilities(model, strokes, alphabet, guides=guides), expected)
+
     def test_hybrid_probabilities(self):
         image, trajectory = Recognizer(), TrajectoryRecognizer()
         hybrid = HybridRecognizer(image, trajectory)
@@ -65,7 +91,10 @@ class TrajectoryTests(unittest.TestCase):
         window.show()
         canvas = window.canvas
         left = Qt.MouseButton.LeftButton
+        self.assertEqual([window.model.itemText(i) for i in range(window.model.count())],
+                         ["По изображению", "По траектории", "Гибридная"])
         self.assertEqual(window.model.currentText(), "По изображению")
+        self.assertIsNone(window.trajectory_recognizer)
         QTest.mousePress(canvas, left, pos=QPoint(40, 100))
         QTest.mouseRelease(canvas, left, pos=QPoint(45, 170))
         ink = [stroke.copy() for stroke in canvas.strokes]
@@ -73,6 +102,8 @@ class TrajectoryTests(unittest.TestCase):
         self.assertEqual(window.result.text(), "—")
         QTest.mouseClick(window.findChild(QPushButton, "recognize"), left)
         model = window.trajectory_recognizer
+        self.assertIs(window.hybrid_recognizer.trajectory, model)
+        window.guide_toggle.click()
         with patch.object(model, "predict_probabilities", wraps=model.predict_probabilities) as predict:
             window.group.setCurrentText("Цифры")
             window.guide_toggle.click()
@@ -81,8 +112,8 @@ class TrajectoryTests(unittest.TestCase):
             window.model.setCurrentIndex(1)
             self.assertEqual(predict.call_count, 3)
             window.model.setCurrentText("Гибридная")
-            predict.assert_called_with(ink, GROUPS["Цифры"], guides=None)
             self.assertEqual(predict.call_count, 4)
+            predict.assert_called_with(ink, GROUPS["Цифры"], guides=None)
         self.assertEqual(canvas.strokes, ink)
         self.assertIn(window.result.text(), GROUPS["Цифры"])
         clear = next(b for b in window.findChildren(QPushButton) if b.text() == "Очистить")

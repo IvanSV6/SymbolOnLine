@@ -7,7 +7,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from main import MainWindow
-from recognizer import GROUPS, SYMBOLS, WRITING_GUIDES, Recognizer, guide_features, rasterize
+from recognizer import GROUPS, SYMBOLS, WRITING_GUIDES, Recognizer, guide_features, rank_answers, rasterize
 from samples import DEMO
 
 
@@ -48,7 +48,9 @@ class RecognitionTests(unittest.TestCase):
         self.addCleanup(window.close)
         window.show()
         canvas = window.canvas
-        self.assertTrue(window.guide_toggle.isChecked())
+        self.assertFalse(window.guide_toggle.isChecked())
+        self.assertIsNone(canvas.guides)
+        window.guide_toggle.click()
         points = [QPoint(x, y + 70) for x, y in [(72, 0), (74, 4), (73, 10), (68, 19), (61, 24)]]
         QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=points[0])
         for point in points[1:-1]:
@@ -89,13 +91,16 @@ class RecognitionTests(unittest.TestCase):
                 self.assertAlmostEqual(sum(probabilities.values()), 1)
 
     def test_automatic_digit_scores_match_digit_mode(self):
-        strokes = [[(3*x, 3*y) for x, y in stroke] for stroke in DEMO["7"][1]]
         digits = GROUPS["Цифры"]
-        automatic = self.model.predict_probabilities(strokes)
-        restricted = self.model.predict_probabilities(strokes, digits)
-        digit_mass = sum(automatic[digit] for digit in digits)
-        for digit in digits:
-            self.assertAlmostEqual(automatic[digit] / digit_mass, restricted[digit])
+        for scale in (3, 10):
+            strokes = [[(scale*x, scale*y) for x, y in stroke] for stroke in DEMO["7"][1]]
+            restricted = self.model.predict_probabilities(strokes, digits)
+            for guides in (None, WRITING_GUIDES):
+                with self.subTest(scale=scale, guides=guides):
+                    automatic = self.model.predict_probabilities(strokes, guides=guides)
+                    digit_mass = sum(automatic[digit] for digit in digits)
+                    for digit in digits:
+                        self.assertAlmostEqual(automatic[digit] / digit_mass, restricted[digit])
 
     def test_window_recognize_and_clear(self):
         window = MainWindow()
@@ -143,6 +148,51 @@ class RecognitionTests(unittest.TestCase):
         self.assertTrue(window.probability_rows["."][0].isVisible())
         window.group.setCurrentText("Знаки")
         self.assertEqual(window.result.text(), ".")
+
+    def test_rank_answers_merges_existing_classes_in_free_auto_mode(self):
+        for upper in "ZSCOVWX":
+            with self.subTest(upper=upper):
+                lower = upper.lower()
+                probabilities = {upper: 0.3, lower: 0.3, "0": 0.4}
+                ranked = rank_answers(probabilities)
+                self.assertEqual(ranked, [((upper, lower), 0.6), (("0",), 0.4)])
+                self.assertEqual(sum(probabilities.values()), 1)
+                self.assertEqual(rank_answers(probabilities, guides=WRITING_GUIDES)[0][0], ("0",))
+                self.assertEqual(rank_answers({upper: 1}, GROUPS["A–Z"]), [((upper,), 1)])
+        self.assertEqual(rank_answers({"Z": 0.99, "z": 0.01}), [(("Z", "z"), 1.0)])
+        self.assertEqual(rank_answers({"Z": 0.0, "z": 1.0}), [(("Z", "z"), 1.0)])
+        self.assertEqual(rank_answers({"A": 0.5, "a": 0.5})[0][0], ("A",))
+        probabilities = dict.fromkeys(SYMBOLS, 1 / len(SYMBOLS))
+        ranked = rank_answers(probabilities)
+        self.assertEqual(len(ranked), 71)
+        self.assertEqual(len(rank_answers(probabilities, guides=WRITING_GUIDES)), 78)
+        self.assertAlmostEqual(sum(value for _, value in ranked), 1)
+
+    def test_window_recalculates_double_answer_when_guides_or_group_change(self):
+        window = MainWindow()
+        self.addCleanup(window.close)
+        window.show()
+        QTest.mousePress(window.canvas, Qt.MouseButton.LeftButton, pos=QPoint(40, 80))
+        QTest.mouseRelease(window.canvas, Qt.MouseButton.LeftButton, pos=QPoint(70, 90))
+        probabilities = {"Z": 0.33, "z": 0.27, "0": 0.40}
+
+        def predict(_strokes, alphabet, *, guides):
+            return probabilities if alphabet == SYMBOLS else {"Z": 1.0}
+
+        with patch.object(window.recognizer, "predict_probabilities", side_effect=predict):
+            window.guide_toggle.click()
+            QTest.mouseClick(window.findChild(QPushButton, "recognize"), Qt.MouseButton.LeftButton)
+            self.assertEqual(window.result.text(), "0")
+            window.guide_toggle.click()
+            self.assertEqual(window.result.text(), "Z/z")
+            self.assertEqual(window.probability_rows["Z/z"][1].text(), "60,00 %")
+            window.group.setCurrentText("A–Z")
+            self.assertEqual(window.result.text(), "Z")
+            self.assertFalse(window.probability_rows["Z/z"][0].isVisible())
+            window.group.setCurrentText("Все символы")
+            self.assertEqual(window.result.text(), "Z/z")
+            window.guide_toggle.click()
+            self.assertEqual(window.result.text(), "0")
 
     def test_first_stroke_after_recognition_replaces_drawing(self):
         window = MainWindow()

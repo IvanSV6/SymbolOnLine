@@ -46,7 +46,10 @@ def train(archive: Path, output: Path):
     best_count = -1
     for strength in (0.0, 0.25, 0.5, 1.0):
         weights["strength"] = np.float32(strength)
-        count = sum(model.predict(s, guides=WRITING_GUIDES) == label for label, s in validation)
+        count = 0
+        for label, strokes in validation:
+            probabilities = model.predict_probabilities(strokes, guides=WRITING_GUIDES)
+            count += max(probabilities, key=probabilities.__getitem__) == label
         print(f"Validation {strength}: {count}/{len(validation)}", flush=True)
         if count > best_count:
             best_count, best_strength = count, strength

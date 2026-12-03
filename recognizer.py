@@ -13,7 +13,6 @@ from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF
 type Point = tuple[float, float]
 type Strokes = Sequence[Sequence[Point]]
 
-DIGIT_MODEL = Path(__file__).with_name("digits.npz")
 MODEL = Path(__file__).with_name("symbols.npz")
 GUIDE_MODEL = Path(__file__).with_name("guides.npz")
 WRITING_GUIDES = (120.0, 203.2)
@@ -22,6 +21,41 @@ SYMBOL_MIN_SPAN = 60
 SYMBOLS = digits + ascii_uppercase + ascii_lowercase + PUNCTUATION
 GROUPS = {"Все символы": SYMBOLS, "Цифры": digits, "A–Z": ascii_uppercase,
           "a–z": ascii_lowercase, "Знаки": PUNCTUATION}
+CASE_PAIRS = ("Zz", "Ss", "Cc", "Oo", "Vv", "Ww", "Xx")
+CASE_FOLD = {lower: upper for upper, lower in CASE_PAIRS}
+FREE_SYMBOLS = "".join(label for label in SYMBOLS if label not in CASE_FOLD)
+
+
+def fold_case_probabilities(probabilities):
+    scores = probabilities.copy()
+    for lower, upper in CASE_FOLD.items():
+        if lower in scores:
+            scores[upper] = scores.get(upper, 0) + scores.pop(lower)
+    return scores
+
+
+def rank_answers(probabilities, alphabet=SYMBOLS, *, guides=None):
+    """Rank classes after folding the free-writing pairs into their uppercase labels."""
+    scores = probabilities
+    aliases = {}
+    if alphabet == SYMBOLS and guides is None:
+        scores = fold_case_probabilities(probabilities)
+        aliases = dict(CASE_PAIRS)
+    ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+    return [((label, aliases[label]) if label in aliases else (label,), value)
+            for label, value in ranked]
+
+
+def free_case_scores(features, weights):
+    residual = np.maximum(0, weights["free.hidden.weight"] @ features + weights["free.hidden.bias"])
+    return (weights["free.head.weight"] @ features + weights["free.head.bias"]
+            + weights["free.output.weight"] @ residual + weights["free.output.bias"])
+
+
+def answer_probabilities(model, strokes, alphabet=SYMBOLS, *, guides=None):
+    if alphabet == SYMBOLS and guides is None and model.has_free_head:
+        return model.free_probabilities(strokes)
+    return model.predict_probabilities(strokes, alphabet, guides=guides)
 
 
 def draw_stroke(painter: QPainter, stroke: Sequence[Point] | np.ndarray) -> None:
@@ -92,11 +126,13 @@ def guide_features(strokes: Strokes, guides: tuple[float, float]) -> np.ndarray:
 
 
 class Recognizer:
-    def __init__(self) -> None:
-        with np.load(MODEL, allow_pickle=False) as archive:
+    def __init__(self, path=MODEL) -> None:
+        with np.load(path, allow_pickle=False) as archive:
             self.weights = dict(archive)
-        with np.load(DIGIT_MODEL, allow_pickle=False) as archive:
-            self.digit_weights = dict(archive)
+
+    @property
+    def has_free_head(self):
+        return "free.labels" in self.weights
 
     @cached_property
     def guide_weights(self):
@@ -104,12 +140,15 @@ class Recognizer:
             return dict(archive)
 
     @staticmethod
-    def _scores(image: np.ndarray, weights) -> np.ndarray:
+    def _features(image: np.ndarray, weights) -> np.ndarray:
         image = image[None]
         for layer in ("conv1", "conv2"):
             image = _conv_pool(image, weights[layer + ".weight"], weights[layer + ".bias"])
-        features = np.maximum(weights["embed.weight"] @ image.ravel() + weights["embed.bias"], 0)
-        return weights["head.weight"] @ features + weights["head.bias"]
+        return np.maximum(weights["embed.weight"] @ image.ravel() + weights["embed.bias"], 0)
+
+    @staticmethod
+    def _scores(image: np.ndarray, weights) -> np.ndarray:
+        return weights["head.weight"] @ Recognizer._features(image, weights) + weights["head.bias"]
 
     @staticmethod
     def _probabilities(scores, labels, alphabet: str) -> dict[str, float]:
@@ -121,33 +160,51 @@ class Recognizer:
         probabilities = relative / relative.sum()
         return {str(label): float(p) for label, p in zip(labels[selected], probabilities)}
 
+    def free_probabilities(self, strokes: Strokes) -> dict[str, float]:
+        image = rasterize(strokes, min_span=SYMBOL_MIN_SPAN)
+        scores = free_case_scores(self._features(image, self.weights), self.weights)
+        probabilities = self._probabilities(scores, self.weights["free.labels"], FREE_SYMBOLS)
+        self._use_digit_scores(probabilities, self._digit_scores(strokes, image))
+        return probabilities
+
     def predict_probabilities(self, strokes: Strokes, alphabet: str = SYMBOLS, *,
                               guides: tuple[float, float] | None = None) -> dict[str, float]:
+        labels = self.weights["labels"]
         if alphabet == digits:
-            scores = self._scores(rasterize(strokes), self.digit_weights)
-            return self._probabilities(scores, self.digit_weights["labels"], digits)
+            return self._probabilities(self._scores(rasterize(strokes), self.weights), labels, digits)
         geometry = guide_features(strokes, guides) if guides is not None else None
         image = rasterize(strokes, min_span=SYMBOL_MIN_SPAN)
         scores = self._scores(image, self.weights)
+        digit_scores = self._digit_scores(strokes, image, scores) if alphabet == SYMBOLS else None
         if geometry is not None:
             # A single tap represents a period anywhere on the canvas.
             if geometry[0] > 0 or len({x for stroke in strokes for x, _ in stroke}) > 1:
                 w = self.guide_weights
                 hidden = np.maximum(w["hidden.weight"] @ geometry + w["hidden.bias"], 0)
-                scores += w["strength"] * (w["output.weight"] @ hidden + w["output.bias"])
-        probabilities = self._probabilities(scores, self.weights["labels"], alphabet)
-        if alphabet == SYMBOLS:
-            # The combined model estimates P(digit). The specialist supplies P(class | digit).
-            digit_mass = sum(probabilities[digit] for digit in digits)
-            try:
-                digit_image = rasterize(strokes)
-            except ValueError:
-                # Digit normalization with min_span=0 rejects drawings made only of taps.
-                digit_image = image
-            digit_scores = self._scores(digit_image, self.digit_weights)
-            digit_probs = self._probabilities(digit_scores, self.digit_weights["labels"], digits)
-            probabilities.update({digit: digit_mass * p for digit, p in digit_probs.items()})
+                scores = scores + w["strength"] * (w["output.weight"] @ hidden + w["output.bias"])
+        probabilities = self._probabilities(scores, labels, alphabet)
+        if digit_scores is not None:
+            self._use_digit_scores(probabilities, digit_scores)
         return probabilities
+
+    def _digit_scores(self, strokes, image, scores=None):
+        # The digit group fits even small drawings to the full raster.
+        points = np.asarray([point for stroke in strokes for point in stroke], dtype=float)
+        repeated_tap = any(len(stroke) > 1 and np.all(np.asarray(stroke) == stroke[0])
+                           for stroke in strokes)
+        if repeated_tap or np.ptp(points, axis=0).max() < SYMBOL_MIN_SPAN:
+            try:
+                image = rasterize(strokes)
+            except ValueError:
+                pass  # The drawing consists of taps.
+            else:
+                scores = None
+        return scores if scores is not None else self._scores(image, self.weights)
+
+    def _use_digit_scores(self, probabilities, scores):
+        digit_mass = sum(probabilities[digit] for digit in digits)
+        digit_probs = self._probabilities(scores, self.weights["labels"], digits)
+        probabilities.update({digit: digit_mass * p for digit, p in digit_probs.items()})
 
     def predict(self, strokes: Strokes, alphabet: str = SYMBOLS, *,
                 guides: tuple[float, float] | None = None) -> str:

@@ -1,4 +1,6 @@
+import argparse
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPaintEvent, QPainter, QPainterPath, QPen
@@ -8,8 +10,9 @@ from PySide6.QtWidgets import (
 )
 
 from hybrid import HybridRecognizer
-from recognizer import GROUPS, WRITING_GUIDES, Point, Recognizer, draw_stroke
-from trajectory import TrajectoryRecognizer
+from recognizer import (GROUPS, MODEL as SYMBOLS_MODEL, WRITING_GUIDES, Point, Recognizer,
+                        answer_probabilities, draw_stroke, rank_answers)
+from trajectory import MODEL as TRAJECTORY_MODEL, TrajectoryRecognizer
 
 
 WORKSPACE_STYLE = """
@@ -50,7 +53,7 @@ class DrawingCanvas(QWidget):
         self.strokes: list[list[Point]] = []
         self._active = False
         self.clear_on_next_stroke = False
-        self.guides = WRITING_GUIDES
+        self.guides = None
         self.setMinimumSize(360, 340)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setAccessibleName("Холст для рисования символа")
@@ -118,12 +121,13 @@ class DrawingCanvas(QWidget):
 
 
 class MainWindow(QWidget):
-    def __init__(self) -> None:
+    def __init__(self, symbols_model=SYMBOLS_MODEL, trajectory_model=TRAJECTORY_MODEL) -> None:
         super().__init__()
         self.setObjectName("workspace")
         self.setWindowTitle("Распознавание символов")
         self.setStyleSheet(WORKSPACE_STYLE)
-        self.recognizer = Recognizer()
+        self.recognizer = Recognizer(symbols_model)
+        self.trajectory_model = trajectory_model
         self.trajectory_recognizer = None
         self.hybrid_recognizer = None
         layout = QVBoxLayout(self)
@@ -138,7 +142,6 @@ class MainWindow(QWidget):
         instruction.setWordWrap(True)
         options.addWidget(instruction, 1)
         self.guide_toggle = QCheckBox("Разлиновка")
-        self.guide_toggle.setChecked(True)
         options.addWidget(self.guide_toggle)
         model_label = QLabel("Модель")
         self.model = QComboBox()
@@ -249,7 +252,7 @@ class MainWindow(QWidget):
     def change_model(self, index: int) -> None:
         if index in (1, 2) and self.trajectory_recognizer is None:
             try:
-                self.trajectory_recognizer = TrajectoryRecognizer()
+                self.trajectory_recognizer = TrajectoryRecognizer(self.trajectory_model)
                 self.hybrid_recognizer = HybridRecognizer(self.recognizer, self.trajectory_recognizer)
             except (ValueError, OSError) as error:
                 self.model.setCurrentIndex(0)
@@ -261,15 +264,16 @@ class MainWindow(QWidget):
         try:
             models = (self.recognizer, self.trajectory_recognizer, self.hybrid_recognizer)
             recognizer = models[self.model.currentIndex()]
-            probabilities = recognizer.predict_probabilities(
-                self.canvas.strokes, self.group.currentData(), guides=self.canvas.guides
-            )
+            alphabet = self.group.currentData()
+            guides = self.canvas.guides
+            probabilities = answer_probabilities(recognizer, self.canvas.strokes, alphabet, guides=guides)
         except (ValueError, OSError) as error:
             self.reset_result()
             self.status.setText(str(error))
             return
         self.status.clear()
-        ranked = sorted(probabilities.items(), key=lambda item: item[1], reverse=True)
+        ranked = [("/".join(labels), probability)
+                  for labels, probability in rank_answers(probabilities, alphabet, guides=guides)]
         self.result.setText(ranked[0][0])
         for symbol, value in self.probability_rows.values():
             symbol.hide()
@@ -301,9 +305,13 @@ class MainWindow(QWidget):
 
 
 def main() -> int:
-    app = QApplication(sys.argv)
+    parser = argparse.ArgumentParser(description="SymbolOnLine")
+    parser.add_argument("--symbols-model", type=Path, default=SYMBOLS_MODEL)
+    parser.add_argument("--trajectory-model", type=Path, default=TRAJECTORY_MODEL)
+    args, qt_options = parser.parse_known_args()
+    app = QApplication([sys.argv[0], *qt_options])
     app.setApplicationName("SymbolOnLine")
-    window = MainWindow()
+    window = MainWindow(args.symbols_model, args.trajectory_model)
     window.show()
     return app.exec()
 

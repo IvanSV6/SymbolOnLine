@@ -19,10 +19,13 @@ class Network(nn.Module):
         self.gru = nn.GRU(5, 64, batch_first=True)
         self.head = nn.Linear(64, len(SYMBOLS))
 
-    def forward(self, sequences):
+    def features(self, sequences):
         padded = pad_sequence(sequences, batch_first=True)
         states, _ = self.gru(padded)
-        return self.head(states[range(len(sequences)), [len(s) - 1 for s in sequences]])
+        return states[range(len(sequences)), [len(s) - 1 for s in sequences]]
+
+    def forward(self, sequences):
+        return self.head(self.features(sequences))
 
 
 def train(pen_archive, uji_archive, output):

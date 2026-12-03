@@ -3,8 +3,8 @@ from pathlib import Path
 
 import numpy as np
 
-from recognizer import (PUNCTUATION, SYMBOL_MIN_SPAN, SYMBOLS, Recognizer,
-                        guide_features, normalized_strokes)
+from recognizer import (FREE_SYMBOLS, PUNCTUATION, SYMBOL_MIN_SPAN, SYMBOLS, Recognizer,
+                        free_case_scores, guide_features, normalized_strokes)
 
 MODEL = Path(__file__).with_name("trajectory.npz")
 STEP = 1 / 32
@@ -32,7 +32,11 @@ class TrajectoryRecognizer:
         with np.load(path, allow_pickle=False) as archive:
             self.weights = dict(archive)
 
-    def scores(self, features):
+    @property
+    def has_free_head(self):
+        return "free.labels" in self.weights
+
+    def hidden_state(self, features):
         w = self.weights
         inputs = features @ w["gru.weight_ih_l0"].T + w["gru.bias_ih_l0"]
         size = w["gru.weight_hh_l0"].shape[1]
@@ -44,7 +48,18 @@ class TrajectoryRecognizer:
             reset, update = gates[:size], gates[size:]
             new = np.tanh(row[2*size:] + reset * recurrent[2*size:])
             hidden = new + update * (hidden - new)
-        return w["head.weight"] @ hidden + w["head.bias"]
+        return hidden
+
+    def scores(self, features):
+        return self.weights["head.weight"] @ self.hidden_state(features) + self.weights["head.bias"]
+
+    def free_probabilities(self, strokes):
+        w = self.weights
+        features = trajectory_features(strokes, float(w["min_span"]), float(w["step"]))
+        if len(features) == 1:
+            return {label: float(label == ".") for label in FREE_SYMBOLS}
+        scores = free_case_scores(self.hidden_state(features), w)
+        return Recognizer._probabilities(scores, w["free.labels"], FREE_SYMBOLS)
 
     def predict_probabilities(self, strokes, alphabet=SYMBOLS, *, guides=None):
         w = self.weights
