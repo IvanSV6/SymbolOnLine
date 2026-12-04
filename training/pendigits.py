@@ -14,6 +14,11 @@ def canvas_coordinates(strokes: Strokes):
     return [[(x * scale, (y + 500) * scale) for x, y in stroke] for stroke in strokes]
 
 
+def canvas_records(archive: Path, split: str) -> Iterator[tuple[int, int, Strokes]]:
+    for writer, label, strokes in records(archive, split):
+        yield writer, label, canvas_coordinates(strokes)
+
+
 def records(archive: Path, split: str) -> Iterator[tuple[int, int, Strokes]]:
     with zipfile.ZipFile(archive) as source:
         packed = source.read(f"pendigits-orig.{split}.Z")

@@ -6,10 +6,12 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
+from hybrid import HybridRecognizer
 from main import MainWindow
 from recognizer import (GROUPS, SYMBOLS, WRITING_GUIDES, Recognizer,
                         answer_probabilities, guide_features, rank_answers, rasterize)
 from samples import DEMO
+from trajectory import TrajectoryRecognizer
 
 
 class RecognitionTests(unittest.TestCase):
@@ -126,6 +128,35 @@ class RecognitionTests(unittest.TestCase):
                 probabilities = answer_probabilities(self.model, strokes)
                 self.assertEqual(rank_answers(probabilities)[0][0], (label,))
                 self.assertAlmostEqual(sum(probabilities.values()), 1)
+
+    def test_hybrid_small_digits_in_all_symbols(self):
+        hybrid = HybridRecognizer(self.model, TrajectoryRecognizer(), free_weight=0.5, guided_weight=0.4)
+        for scale in (1, 3, 7):
+            for label, variants in DEMO.items():
+                for variant, strokes in enumerate(variants):
+                    drawing = [[(scale * x, scale * y) for x, y in path] for path in strokes]
+                    with self.subTest(scale=scale, label=label, variant=variant):
+                        probabilities = answer_probabilities(hybrid, drawing)
+                        self.assertEqual(rank_answers(probabilities)[0][0], (label,))
+                        self.assertAlmostEqual(sum(probabilities.values()), 1)
+
+    def test_hybrid_short_punctuation_in_all_symbols(self):
+        hybrid = HybridRecognizer(self.model, TrajectoryRecognizer(), free_weight=0.5, guided_weight=0.4)
+        drawings = {
+            ".": ([[(80, 90)]], 203.2),
+            ",": ([[(10, 10), (13, 12), (14, 17), (11, 23), (4, 31)]], 212.2),
+            "'": ([[(72, 70), (65, 90)]], 151.2),
+            ":": ([[(45, 70)], [(45, 90)]], 190.2),
+            "-": ([[(30, 90), (45, 90), (55, 90)]], 162.2),
+        }
+        for guides in (None, WRITING_GUIDES):
+            for label, (strokes, bottom) in drawings.items():
+                with self.subTest(label=label, guides=guides):
+                    shift = bottom - max(y for path in strokes for _, y in path) if guides else 0
+                    drawing = [[(x, y + shift) for x, y in path] for path in strokes]
+                    probabilities = answer_probabilities(hybrid, drawing, guides=guides)
+                    self.assertEqual(rank_answers(probabilities, guides=guides)[0][0], (label,))
+                    self.assertAlmostEqual(sum(probabilities.values()), 1)
 
     def test_window_recognize_and_clear(self):
         window = MainWindow()

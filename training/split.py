@@ -15,10 +15,12 @@ def split_by_writer(rows, *, last_writers=0):
     return fit, validation
 
 
-def split_uji(archive):
-    return split_by_writer(uji.writer_records(archive, "trn"))
+def split_uji(archive, *, full_train=False):
+    rows = uji.writer_records(archive, "trn")
+    return (list(rows), []) if full_train else split_by_writer(rows)
 
 
-def split_pendigits(archive):
+def split_pendigits(archive, *, full_train=False):
     # Keep the original CNN training pool (writers 1–25 in the official archive).
-    return split_by_writer(pendigits.records(archive, "tra"), last_writers=5)
+    rows = pendigits.canvas_records(archive, "tra")
+    return (list(rows), []) if full_train else split_by_writer(rows, last_writers=5)

@@ -10,6 +10,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from recognizer import SYMBOLS, SYMBOL_MIN_SPAN, WRITING_GUIDES, guide_features
 from training.split import split_pendigits, split_uji
+from training.train_guides import scale_output
 from trajectory import MODEL, STEP, TrajectoryRecognizer, trajectory_features
 
 
@@ -28,12 +29,15 @@ class Network(nn.Module):
         return self.head(self.features(sequences))
 
 
-def train(pen_archive, uji_archive, output):
+def train(pen_archive, uji_archive, output, *, epochs=48, full_train=False):
     torch.manual_seed(189)
     torch.set_num_threads(2)
     rng = np.random.default_rng(189)
-    uji_fit, uji_val = split_uji(uji_archive)
-    pen_fit, pen_val = split_pendigits(pen_archive)
+    uji_fit, uji_val = split_uji(uji_archive, full_train=full_train)
+    pen_fit, pen_val = split_pendigits(pen_archive, full_train=full_train)
+    if full_train:
+        print(f"Full training writers: UJI={len({w for w, _, _ in uji_fit})} "
+              f"Pendigits={len({w for w, _, _ in pen_fit})}", flush=True)
     rows = [row for row in uji_fit if row[1] in SYMBOLS]
     fit = list(range(len(rows)))
     rows.extend(row for row in uji_val if row[1] in SYMBOLS)
@@ -55,7 +59,7 @@ def train(pen_archive, uji_archive, output):
                           for j in range(0, len(indices), 128)])
 
     best = -1
-    for epoch in range(48):
+    for epoch in range(epochs):
         if epoch in (32, 42):
             optimizer.param_groups[0]["lr"] *= 0.4
         pen = rng.choice(np.arange(pen_start, pen_end), min(1200, pen_end-pen_start), replace=False)
@@ -69,13 +73,20 @@ def train(pen_archive, uji_archive, output):
                 loss_fn(model([sequences[i] for i in batch]), labels[batch]).backward()
                 nn.utils.clip_grad_norm_(model.parameters(), 5)
                 optimizer.step()
+        if full_train:
+            if (epoch + 1) % 4 == 0:
+                print(f"Epoch {epoch+1}/{epochs}", flush=True)
+            continue
         count = (predict(valid).argmax(1) == labels[valid]).sum().item()
         if count > best:
             best, best_epoch, checkpoint = count, epoch + 1, deepcopy(model.state_dict())
         if (epoch + 1) % 4 == 0:
             print(f"Epoch {epoch+1}: {count}/{len(valid)}", flush=True)
 
-    model.load_state_dict(checkpoint)
+    if full_train:
+        checkpoint = model.state_dict()
+    else:
+        model.load_state_dict(checkpoint)
     base = predict(list(range(pen_start)))
     guide = nn.Sequential(nn.Linear(2, 24), nn.ReLU(), nn.Linear(24, len(SYMBOLS)))
     nn.init.zeros_(guide[2].weight)
@@ -88,18 +99,26 @@ def train(pen_archive, uji_archive, output):
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-    with torch.no_grad():
-        delta = guide(geometry[valid])
-        strength = max((0, 0.25, 0.5, 1), key=lambda k:
-                       ((base[valid] + k * delta).argmax(1) == labels[valid]).sum().item())
+    strength = 1.0
+    if not full_train:
+        with torch.no_grad():
+            delta = guide(geometry[valid])
+            strength = max((0, 0.25, 0.5, 1), key=lambda k:
+                           ((base[valid] + k * delta).argmax(1) == labels[valid]).sum().item())
     weights = {k: v.numpy() for k, v in checkpoint.items()}
     weights.update({"guide." + k: v.numpy() for k, v in guide.state_dict().items()})
+    if full_train:
+        weights["guide.2.weight"], weights["guide.2.bias"] = scale_output(
+            weights["guide.2.weight"], weights["guide.2.bias"], list(SYMBOLS), (1.0, 0.0, 1.0))
     np.savez_compressed(output, **weights, strength=np.float32(strength), labels=list(SYMBOLS),
                         min_span=SYMBOL_MIN_SPAN, step=STEP)
     exported = TrajectoryRecognizer(output)
-    for i in valid[::13]:
+    for i in (fit[:13] if full_train else valid[::13]):
         np.testing.assert_allclose(exported.scores(sequences[i].numpy()), base[i].numpy(),
                                    rtol=2e-4, atol=2e-4)
+    if full_train:
+        print(f"Final epoch {epochs}, 100 guide epochs, strengths (1.0, 0.0, 1.0)", flush=True)
+        return
     print(f"Best epoch {best_epoch}, validation {best}/{len(valid)}, guide strength {strength}")
     print("UJI validation writers:", sorted({w for w, _, _ in uji_val}))
     pen_indices = list(range(pen_end, len(rows)))
@@ -113,5 +132,9 @@ if __name__ == "__main__":
     parser.add_argument("pendigits", type=Path)
     parser.add_argument("uji", type=Path)
     parser.add_argument("--output", type=Path, default=MODEL)
+    parser.add_argument("--full-train", action="store_true")
+    parser.add_argument("--epochs", type=int, default=48)
     args = parser.parse_args()
-    train(args.pendigits, args.uji, args.output)
+    if args.epochs < 1:
+        parser.error("--epochs must be positive")
+    train(args.pendigits, args.uji, args.output, full_train=args.full_train, epochs=args.epochs)

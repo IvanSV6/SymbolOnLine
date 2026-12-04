@@ -10,7 +10,7 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from hybrid import HybridRecognizer
+from hybrid import HybridRecognizer, TRAJECTORY_WEIGHT
 from recognizer import (GROUPS, MODEL as SYMBOLS_MODEL, SYMBOLS,
                         WRITING_GUIDES, Recognizer, answer_probabilities, rank_answers)
 from training import pendigits, uji
@@ -29,7 +29,7 @@ def load_samples(uji_archive, pendigits_archive):
         raise ValueError("Expected 40 UJI test records for each of the 78 symbols.")
 
     by_digit = defaultdict(list)
-    for _, label, strokes in pendigits.records(pendigits_archive, "tes"):
+    for _, label, strokes in pendigits.canvas_records(pendigits_archive, "tes"):
         by_digit[str(label)].append(strokes)
     if any(len(by_digit[digit]) < 188 for digit in digits):
         raise ValueError("Expected at least 188 Pendigits test records per digit.")
@@ -37,7 +37,7 @@ def load_samples(uji_archive, pendigits_archive):
     digit_samples = []
     for digit in digits:
         for strokes in rng.sample(by_digit[digit], 188):
-            digit_samples.append((digit, pendigits.canvas_coordinates(strokes)))
+            digit_samples.append((digit, strokes))
     return {"UJI": uji_samples, "Pendigits": digit_samples}
 
 
@@ -60,13 +60,23 @@ class Results:
             self.confusions[key].update(self.confusions[source])
 
 
+def make_models(*, symbols_model=SYMBOLS_MODEL, trajectory_model=TRAJECTORY_MODEL,
+                guide_model=None, free_weight=TRAJECTORY_WEIGHT, guided_weight=TRAJECTORY_WEIGHT,
+                protect_small_digits=True):
+    image = Recognizer(symbols_model)
+    if guide_model is not None:
+        with np.load(guide_model, allow_pickle=False) as archive:
+            image.guide_weights = dict(archive)
+    trajectory = TrajectoryRecognizer(trajectory_model)
+    hybrid = HybridRecognizer(image, trajectory, free_weight=free_weight, guided_weight=guided_weight,
+                              protect_small_digits=protect_small_digits)
+    return [("Изображение", image), ("Траектория", trajectory), ("Гибрид", hybrid)]
+
+
 def benchmark(samples, *, symbols_model=SYMBOLS_MODEL,
               trajectory_model=TRAJECTORY_MODEL, compare_free_heads=False, models=None):
     if models is None:
-        image = Recognizer(symbols_model)
-        trajectory = TrajectoryRecognizer(trajectory_model)
-        models = [("Изображение", image), ("Траектория", trajectory),
-                  ("Гибрид", HybridRecognizer(image, trajectory))]
+        models = make_models(symbols_model=symbols_model, trajectory_model=trajectory_model)
     if compare_free_heads and not all(model.has_free_head for _, model in models):
         raise ValueError("Both model archives must contain trained free-writing heads.")
     result = Results()
@@ -122,12 +132,19 @@ def main():
     parser.add_argument("--pendigits", type=Path, required=True, help="UCI ZIP with Pendigits UNIPEN data")
     parser.add_argument("--symbols-model", type=Path, default=SYMBOLS_MODEL, help="Image model NPZ")
     parser.add_argument("--trajectory-model", type=Path, default=TRAJECTORY_MODEL, help="GRU model NPZ")
+    parser.add_argument("--guide-model", type=Path, help="Positional correction NPZ")
+    parser.add_argument("--free-weight", type=float, default=TRAJECTORY_WEIGHT)
+    parser.add_argument("--guided-weight", type=float, default=TRAJECTORY_WEIGHT)
     parser.add_argument("--compare-free-heads", action="store_true", help="Compare folding with trained free heads")
     args = parser.parse_args()
+    if not all(0 <= weight <= 1 for weight in (args.free_weight, args.guided_weight)):
+        parser.error("Fusion weights must be in [0, 1]")
     try:
         samples = load_samples(args.uji, args.pendigits)
-        result = benchmark(samples, symbols_model=args.symbols_model,
-                           trajectory_model=args.trajectory_model, compare_free_heads=args.compare_free_heads)
+        models = make_models(symbols_model=args.symbols_model, trajectory_model=args.trajectory_model,
+                             guide_model=args.guide_model, free_weight=args.free_weight,
+                             guided_weight=args.guided_weight)
+        result = benchmark(samples, models=models, compare_free_heads=args.compare_free_heads)
     except (OSError, ValueError, KeyError, BadZipFile, CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
     print_results(result)

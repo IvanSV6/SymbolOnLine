@@ -45,9 +45,10 @@ def main():
     if args.pendigits:
         parser.error("--pendigits requires a UJI evaluation mode")
 
-    rows = [(str(label), strokes) for _, label, strokes in pendigits.records(args.archive, "tes")]
+    reader = pendigits.records if args.baseline else pendigits.canvas_records
+    rows = [(str(label), strokes) for _, label, strokes in reader(args.archive, "tes")]
     if not args.baseline:
-        samples = {"Pendigits": [(label, pendigits.canvas_coordinates(strokes)) for label, strokes in rows]}
+        samples = {"Pendigits": rows}
         print_results(benchmark(samples, models=[("Изображение", Recognizer())]))
 
     model = baseline() if args.baseline else Recognizer()
