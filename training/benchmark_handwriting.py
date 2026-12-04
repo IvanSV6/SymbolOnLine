@@ -10,7 +10,7 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from hybrid import HybridRecognizer, TRAJECTORY_WEIGHT
+from hybrid import FREE_TRAJECTORY_WEIGHT, GUIDED_TRAJECTORY_WEIGHT, HybridRecognizer
 from recognizer import (GROUPS, MODEL as SYMBOLS_MODEL, SYMBOLS,
                         WRITING_GUIDES, Recognizer, answer_probabilities, rank_answers)
 from training import pendigits, uji
@@ -61,7 +61,7 @@ class Results:
 
 
 def make_models(*, symbols_model=SYMBOLS_MODEL, trajectory_model=TRAJECTORY_MODEL,
-                guide_model=None, free_weight=TRAJECTORY_WEIGHT, guided_weight=TRAJECTORY_WEIGHT,
+                guide_model=None, free_weight=FREE_TRAJECTORY_WEIGHT, guided_weight=GUIDED_TRAJECTORY_WEIGHT,
                 protect_small_digits=True):
     image = Recognizer(symbols_model)
     if guide_model is not None:
@@ -133,8 +133,8 @@ def main():
     parser.add_argument("--symbols-model", type=Path, default=SYMBOLS_MODEL, help="Image model NPZ")
     parser.add_argument("--trajectory-model", type=Path, default=TRAJECTORY_MODEL, help="GRU model NPZ")
     parser.add_argument("--guide-model", type=Path, help="Positional correction NPZ")
-    parser.add_argument("--free-weight", type=float, default=TRAJECTORY_WEIGHT)
-    parser.add_argument("--guided-weight", type=float, default=TRAJECTORY_WEIGHT)
+    parser.add_argument("--free-weight", type=float, default=FREE_TRAJECTORY_WEIGHT)
+    parser.add_argument("--guided-weight", type=float, default=GUIDED_TRAJECTORY_WEIGHT)
     parser.add_argument("--compare-free-heads", action="store_true", help="Compare folding with trained free heads")
     args = parser.parse_args()
     if not all(0 <= weight <= 1 for weight in (args.free_weight, args.guided_weight)):

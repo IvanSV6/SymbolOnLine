@@ -5,7 +5,8 @@ import numpy as np
 
 from recognizer import SYMBOL_MIN_SPAN, SYMBOLS
 
-TRAJECTORY_WEIGHT = 0.1
+FREE_TRAJECTORY_WEIGHT = 0.5
+GUIDED_TRAJECTORY_WEIGHT = 0.4
 
 
 def combine(image, trajectory, trajectory_weight):
@@ -16,8 +17,8 @@ def combine(image, trajectory, trajectory_weight):
 
 
 class HybridRecognizer:
-    def __init__(self, image, trajectory, *, free_weight=TRAJECTORY_WEIGHT,
-                 guided_weight=TRAJECTORY_WEIGHT, protect_small_digits=True):
+    def __init__(self, image, trajectory, *, free_weight=FREE_TRAJECTORY_WEIGHT,
+                 guided_weight=GUIDED_TRAJECTORY_WEIGHT, protect_small_digits=True):
         self.image = image
         self.trajectory = trajectory
         self.free_weight = free_weight

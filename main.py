@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QVBoxLayout, QWidget,
 )
 
-from hybrid import HybridRecognizer
+from hybrid import FREE_TRAJECTORY_WEIGHT, GUIDED_TRAJECTORY_WEIGHT, HybridRecognizer
 from recognizer import (GROUPS, MODEL as SYMBOLS_MODEL, WRITING_GUIDES, Point, Recognizer,
                         answer_probabilities, draw_stroke, rank_answers)
 from trajectory import MODEL as TRAJECTORY_MODEL, TrajectoryRecognizer
@@ -253,7 +253,10 @@ class MainWindow(QWidget):
         if index in (1, 2) and self.trajectory_recognizer is None:
             try:
                 self.trajectory_recognizer = TrajectoryRecognizer(self.trajectory_model)
-                self.hybrid_recognizer = HybridRecognizer(self.recognizer, self.trajectory_recognizer)
+                self.hybrid_recognizer = HybridRecognizer(
+                    self.recognizer, self.trajectory_recognizer,
+                    free_weight=FREE_TRAJECTORY_WEIGHT, guided_weight=GUIDED_TRAJECTORY_WEIGHT,
+                )
             except (ValueError, OSError) as error:
                 self.model.setCurrentIndex(0)
                 self.status.setText(f"Не удалось загрузить модель траектории. {error}")

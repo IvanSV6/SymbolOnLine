@@ -7,7 +7,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from main import MainWindow
-from hybrid import HybridRecognizer, TRAJECTORY_WEIGHT
+from hybrid import HybridRecognizer
 from recognizer import Recognizer
 from recognizer import FREE_SYMBOLS, GROUPS, PUNCTUATION, SYMBOLS, WRITING_GUIDES, answer_probabilities
 from trajectory import TrajectoryRecognizer, trajectory_features
@@ -45,13 +45,13 @@ class TrajectoryTests(unittest.TestCase):
         hybrid = HybridRecognizer(image, trajectory)
         strokes = [[(64, 80), (46, 160), (60, 170)], [(60, 120)]]
         for alphabet in GROUPS.values():
-            for guides in (None, WRITING_GUIDES):
+            for guides, weight in ((None, 0.5), (WRITING_GUIDES, 0.4)):
                 result = hybrid.predict_probabilities(strokes, alphabet, guides=guides)
                 self.assertEqual(set(result), set(alphabet))
                 distributions = [m.predict_probabilities(strokes, alphabet, guides=guides)
                                  for m in (image, trajectory)]
                 a, b = [np.array([p[c] for c in alphabet]) for p in distributions]
-                expected = np.exp((1 - TRAJECTORY_WEIGHT) * np.log(a) + TRAJECTORY_WEIGHT * np.log(b))
+                expected = np.exp((1 - weight) * np.log(a) + weight * np.log(b))
                 np.testing.assert_allclose([result[c] for c in alphabet], expected / expected.sum())
         for alphabet in (PUNCTUATION, SYMBOLS):
             self.assertEqual(hybrid.predict_probabilities([[(20, 33)]], alphabet)["."], 1)
@@ -103,6 +103,9 @@ class TrajectoryTests(unittest.TestCase):
         QTest.mouseClick(window.findChild(QPushButton, "recognize"), left)
         model = window.trajectory_recognizer
         self.assertIs(window.hybrid_recognizer.trajectory, model)
+        self.assertEqual(window.hybrid_recognizer.free_weight, 0.5)
+        self.assertEqual(window.hybrid_recognizer.guided_weight, 0.4)
+        self.assertTrue(window.hybrid_recognizer.protect_small_digits)
         window.guide_toggle.click()
         with patch.object(model, "predict_probabilities", wraps=model.predict_probabilities) as predict:
             window.group.setCurrentText("Цифры")
