@@ -1,24 +1,21 @@
 """Select one fusion weight for both guide settings on UJI training writers."""
 import argparse
 from collections import Counter
-
-import numpy as np
+from pathlib import Path
 
 from hybrid import combine
-from recognizer import SYMBOLS, WRITING_GUIDES, Recognizer
-from training.uji import writer_records
-from trajectory import TrajectoryRecognizer
+from recognizer import MODEL as SYMBOLS_MODEL, SYMBOLS, WRITING_GUIDES, Recognizer
+from training.split import split_uji
+from trajectory import MODEL as TRAJECTORY_MODEL, TrajectoryRecognizer
 
 
-def tune(archive):
-    rows = list(writer_records(archive, "trn"))
-    writers = sorted({writer for writer, _, _ in rows})
-    validation = set(np.random.default_rng(189).choice(writers, 8, replace=False))
-    image, trajectory = Recognizer(), TrajectoryRecognizer()
+def tune(archive, *, symbols_model=SYMBOLS_MODEL, trajectory_model=TRAJECTORY_MODEL):
+    _, validation = split_uji(archive)
+    image, trajectory = Recognizer(symbols_model), TrajectoryRecognizer(trajectory_model)
     counts = Counter()
-    weights = [i / 10 for i in range(1, 10)]
-    for writer, label, strokes in rows:
-        if writer not in validation or label not in SYMBOLS:
+    weights = [i / 10 for i in range(11)]
+    for _, label, strokes in validation:
+        if label not in SYMBOLS:
             continue
         for guides in (None, WRITING_GUIDES):
             a = image.predict_probabilities(strokes, guides=guides)
@@ -33,4 +30,7 @@ def tune(archive):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive")
-    tune(parser.parse_args().archive)
+    parser.add_argument("--symbols-model", type=Path, default=SYMBOLS_MODEL)
+    parser.add_argument("--trajectory-model", type=Path, default=TRAJECTORY_MODEL)
+    args = parser.parse_args()
+    tune(args.archive, symbols_model=args.symbols_model, trajectory_model=args.trajectory_model)

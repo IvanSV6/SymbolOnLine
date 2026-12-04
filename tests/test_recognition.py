@@ -7,7 +7,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from main import MainWindow
-from recognizer import GROUPS, SYMBOLS, WRITING_GUIDES, Recognizer, guide_features, rank_answers, rasterize
+from recognizer import (GROUPS, SYMBOLS, WRITING_GUIDES, Recognizer,
+                        answer_probabilities, guide_features, rank_answers, rasterize)
 from samples import DEMO
 
 
@@ -102,6 +103,30 @@ class RecognitionTests(unittest.TestCase):
                     for digit in digits:
                         self.assertAlmostEqual(automatic[digit] / digit_mass, restricted[digit])
 
+    def test_small_digits_in_all_symbols(self):
+        for scale in (1, 3, 7):
+            for label, variants in DEMO.items():
+                for variant, strokes in enumerate(variants):
+                    drawing = [[(scale * x, scale * y) for x, y in path] for path in strokes]
+                    with self.subTest(scale=scale, label=label, variant=variant):
+                        probabilities = answer_probabilities(self.model, drawing)
+                        self.assertEqual(rank_answers(probabilities)[0][0], (label,))
+                        self.assertAlmostEqual(sum(probabilities.values()), 1)
+
+    def test_short_punctuation_in_all_symbols(self):
+        drawings = {
+            ".": [[(80, 90), (80, 90)], [(80, 90)]],
+            ",": [[(10, 10), (13, 12), (14, 17), (11, 23), (4, 31)]],
+            "'": [[(72, 70), (65, 90)]],
+            ":": [[(45, 70)], [(45, 90)]],
+            "-": [[(30, 90), (45, 90), (55, 90)]],
+        }
+        for label, strokes in drawings.items():
+            with self.subTest(label=label):
+                probabilities = answer_probabilities(self.model, strokes)
+                self.assertEqual(rank_answers(probabilities)[0][0], (label,))
+                self.assertAlmostEqual(sum(probabilities.values()), 1)
+
     def test_window_recognize_and_clear(self):
         window = MainWindow()
         window.show()
@@ -167,6 +192,18 @@ class RecognitionTests(unittest.TestCase):
         self.assertEqual(len(ranked), 71)
         self.assertEqual(len(rank_answers(probabilities, guides=WRITING_GUIDES)), 78)
         self.assertAlmostEqual(sum(value for _, value in ranked), 1)
+
+    def test_k_case_uses_the_height_of_the_upper_arm(self):
+        for expected, arm_top, scores in (
+                ("K", 2, {"K": 0.10, "k": 0.89, "h": 0.01}),
+                ("k", 45, {"K": 0.66, "k": 0.33, "h": 0.01})):
+            with self.subTest(expected=expected):
+                strokes = [[(0, 0), (0, 100)], [(0, 54), (40, arm_top)], [(0, 54), (45, 93)]]
+                with patch.object(self.model, "predict_probabilities", return_value=scores.copy()):
+                    probabilities = answer_probabilities(self.model, strokes)
+                self.assertEqual(rank_answers(probabilities)[0][0], (expected,))
+                self.assertEqual(probabilities["h"], scores["h"])
+                self.assertAlmostEqual(sum(probabilities.values()), 1)
 
     def test_window_recalculates_double_answer_when_guides_or_group_change(self):
         window = MainWindow()

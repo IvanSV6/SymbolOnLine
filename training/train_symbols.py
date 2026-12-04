@@ -1,5 +1,6 @@
 """Train the combined ASCII classifier on the training writers from UJI and Pendigits."""
 import argparse
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -7,9 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from recognizer import MODEL, SYMBOL_MIN_SPAN, SYMBOLS, rasterize
+from recognizer import (K_STEM_OVERHANG_THRESHOLD, MODEL, SYMBOL_MIN_SPAN,
+                        SYMBOLS, k_stem_geometry, rasterize)
 from samples import DEMO
-from training import pendigits, uji
+from training.split import split_pendigits, split_uji
 
 
 class Network(nn.Module):
@@ -49,10 +51,25 @@ def slanted_image(strokes, slope):
     return rasterize(drawing, min_span=SYMBOL_MIN_SPAN)
 
 
-def train(pen_archive, uji_archive, output):
+def uji_training_data(rows, *, filter_k_overhang=False):
+    examples = []
+    for _, label, strokes in rows:
+        if filter_k_overhang and label == "k":
+            geometry = k_stem_geometry(strokes)
+            if geometry is not None and geometry[2] <= K_STEM_OVERHANG_THRESHOLD:
+                continue
+        examples.append((label, strokes))
+    return examples
+
+
+def train(pen_archive, uji_archive, output, *, filter_k_overhang=False, epochs=48):
     torch.manual_seed(189)
     torch.set_num_threads(4)
-    data = list(uji.records(uji_archive, "trn"))
+    uji_fit, uji_val = split_uji(uji_archive)
+    pen_fit, pen_val = split_pendigits(pen_archive)
+    data = uji_training_data(uji_fit, filter_k_overhang=filter_k_overhang)
+    print(f"UJI trn: {len(data)} samples, {sum(label == 'K' for label, _ in data)} K, "
+          f"{sum(label == 'k' for label, _ in data)} k", flush=True)
     # A mouse tap makes an exact dot. Add printed i variants with a straight stem
     # to complement the hooked, handwritten stems common in the tablet data.
     rng = np.random.default_rng(189)
@@ -67,8 +84,7 @@ def train(pen_archive, uji_archive, output):
             drawing = [[(10*x, 10*y) for x, y in path] for path in strokes]
             data.extend([(label, drawing)] * 5)
     fixed_count = len(data)
-    data.extend((str(label), strokes) for writer, label, strokes
-                in pendigits.records(pen_archive, "tra") if writer <= 25)
+    data.extend((str(label), strokes) for _, label, strokes in pen_fit)
     images = np.stack([rasterize(s, min_span=SYMBOL_MIN_SPAN) for _, s in data])
     x = torch.from_numpy(images)[:, None]
     slanted = torch.from_numpy(np.stack([
@@ -78,9 +94,20 @@ def train(pen_archive, uji_archive, output):
     y = torch.tensor([SYMBOLS.index(label) for label, _ in data])
     model = Network(classes=len(SYMBOLS), channels=24, features=160)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.002)
-    epochs = 48
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, epochs, eta_min=0.00015)
+    validation = [(label, s) for _, label, s in uji_val]
+    validation.extend((str(label), s) for _, label, s in pen_val)
+    val_images = torch.from_numpy(np.stack([
+        rasterize(s, min_span=SYMBOL_MIN_SPAN) for _, s in validation
+    ]))[:, None]
+    val_labels = torch.tensor([SYMBOLS.index(label) for label, _ in validation])
+    class_counts = val_labels.bincount(minlength=len(SYMBOLS))
+    best = (-1, -1)
+    print(f"Validation writers UJI: {sorted({w for w, _, _ in uji_val})}", flush=True)
+    print(f"Validation writers Pendigits: {sorted({w for w, _, _ in pen_val})}", flush=True)
     for epoch in range(epochs):
+        model.train()
+        train_loss = 0.0
         # Rotate the extra digit examples so they do not swamp the letter and mark classes.
         pen = torch.randperm(len(data) - fixed_count)[:1200] + fixed_count
         indices = torch.cat((torch.arange(fixed_count), pen))
@@ -94,10 +121,27 @@ def train(pen_archive, uji_archive, output):
             loss = F.cross_entropy(model(augment(epoch_images[batch])), epoch_labels[batch])
             loss.backward()
             optimizer.step()
+            train_loss += loss.item() * len(batch)
         schedule.step()
-        if (epoch + 1) % 8 == 0:
-            print(f"Epoch {epoch + 1}/{epochs}", flush=True)
-    weights = {key: tensor.numpy() for key, tensor in model.state_dict().items()}
+        model.eval()
+        with torch.no_grad():
+            predicted = torch.cat([model(batch).argmax(1) for batch in val_images.split(128)])
+            correct = predicted == val_labels
+            hits = val_labels[correct].bincount(minlength=len(SYMBOLS))
+            present = class_counts > 0
+            macro = (hits[present] / class_counts[present]).mean().item()
+            accuracy = correct.float().mean().item()
+            uji_acc = correct[:len(uji_val)].float().mean().item()
+            pen_acc = correct[len(uji_val):].float().mean().item()
+        if (macro, accuracy) > best:
+            best = macro, accuracy
+            best_epoch = epoch + 1
+            checkpoint = deepcopy(model.state_dict())
+        print(f"Epoch {epoch + 1}/{epochs} train_loss={train_loss / len(epoch_labels):.4f} "
+              f"val_acc={accuracy:.4f} val_macro_recall={macro:.4f} "
+              f"val_uji_acc={uji_acc:.4f} val_pendigits_acc={pen_acc:.4f}", flush=True)
+    print(f"Best epoch {best_epoch}, val_macro_recall={best[0]:.4f}", flush=True)
+    weights = {key: tensor.detach().cpu().numpy() for key, tensor in checkpoint.items()}
     np.savez_compressed(output, **weights, labels=list(SYMBOLS))
 
 
@@ -105,6 +149,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pendigits", type=Path)
     parser.add_argument("uji", type=Path)
+    parser.add_argument("--filter-k-overhang", action="store_true",
+                        help="Omit UJI training k drawings with at most 4%% stem overhang")
     parser.add_argument("--output", type=Path, default=MODEL)
+    parser.add_argument("--epochs", type=int, default=48)
     args = parser.parse_args()
-    train(args.pendigits, args.uji, args.output)
+    if args.epochs < 1:
+        parser.error("--epochs must be positive")
+    train(args.pendigits, args.uji, args.output,
+          filter_k_overhang=args.filter_k_overhang, epochs=args.epochs)

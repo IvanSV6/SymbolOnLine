@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
 from recognizer import SYMBOLS, SYMBOL_MIN_SPAN, WRITING_GUIDES, guide_features
-from training import pendigits, uji
+from training.split import split_pendigits, split_uji
 from trajectory import MODEL, STEP, TrajectoryRecognizer, trajectory_features
 
 
@@ -32,15 +32,17 @@ def train(pen_archive, uji_archive, output):
     torch.manual_seed(189)
     torch.set_num_threads(2)
     rng = np.random.default_rng(189)
-    rows = [(w, label, s) for w, label, s in uji.writer_records(uji_archive, "trn")
-            if label in SYMBOLS]
-    writers = sorted({w for w, _, _ in rows})
-    validation_writers = set(rng.choice(writers, 8, replace=False))
-    fit = [i for i, (w, _, _) in enumerate(rows) if w not in validation_writers]
-    valid = [i for i, (w, _, _) in enumerate(rows) if w in validation_writers]
+    uji_fit, uji_val = split_uji(uji_archive)
+    pen_fit, pen_val = split_pendigits(pen_archive)
+    rows = [row for row in uji_fit if row[1] in SYMBOLS]
+    fit = list(range(len(rows)))
+    rows.extend(row for row in uji_val if row[1] in SYMBOLS)
     geometry = torch.tensor(np.stack([guide_features(s, WRITING_GUIDES) for _, _, s in rows]))
     pen_start = len(rows)
-    rows.extend((None, str(label), s) for _, label, s in pendigits.records(pen_archive, "tra"))
+    valid = list(range(len(fit), pen_start))
+    rows.extend((w, str(label), s) for w, label, s in pen_fit)
+    pen_end = len(rows)
+    rows.extend((w, str(label), s) for w, label, s in pen_val)
     sequences = [torch.from_numpy(trajectory_features(s)) for _, _, s in rows]
     labels = torch.tensor([SYMBOLS.index(label) for _, label, _ in rows])
     model = Network()
@@ -56,7 +58,7 @@ def train(pen_archive, uji_archive, output):
     for epoch in range(48):
         if epoch in (32, 42):
             optimizer.param_groups[0]["lr"] *= 0.4
-        pen = rng.choice(np.arange(pen_start, len(rows)), min(1200, len(rows)-pen_start), replace=False)
+        pen = rng.choice(np.arange(pen_start, pen_end), min(1200, pen_end-pen_start), replace=False)
         order = rng.permutation(np.r_[fit, pen])
         # Group similar lengths within random pools to limit padding.
         for pool in np.array_split(order, 6):
@@ -99,7 +101,11 @@ def train(pen_archive, uji_archive, output):
         np.testing.assert_allclose(exported.scores(sequences[i].numpy()), base[i].numpy(),
                                    rtol=2e-4, atol=2e-4)
     print(f"Best epoch {best_epoch}, validation {best}/{len(valid)}, guide strength {strength}")
-    print("Validation writers:", ", ".join(sorted(validation_writers)))
+    print("UJI validation writers:", sorted({w for w, _, _ in uji_val}))
+    pen_indices = list(range(pen_end, len(rows)))
+    pen_correct = (predict(pen_indices).argmax(1) == labels[pen_indices]).sum().item()
+    print(f"Pendigits validation: {pen_correct}/{len(pen_indices)}",
+          sorted({w for w, _, _ in pen_val}))
 
 
 if __name__ == "__main__":

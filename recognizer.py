@@ -19,6 +19,8 @@ GUIDE_MODEL = MODELS_DIR / "guides.npz"
 WRITING_GUIDES = (120.0, 203.2)
 PUNCTUATION = """.,;:?!'"()%-@$<>"""
 SYMBOL_MIN_SPAN = 60
+SMALL_DIGIT_WEIGHT = 0.75
+K_STEM_OVERHANG_THRESHOLD = 0.04
 SYMBOLS = digits + ascii_uppercase + ascii_lowercase + PUNCTUATION
 GROUPS = {"Все символы": SYMBOLS, "Цифры": digits, "A–Z": ascii_uppercase,
           "a–z": ascii_lowercase, "Знаки": PUNCTUATION}
@@ -54,9 +56,61 @@ def free_case_scores(features, weights):
 
 
 def answer_probabilities(model, strokes, alphabet=SYMBOLS, *, guides=None):
-    if alphabet == SYMBOLS and guides is None and model.has_free_head:
-        return model.free_probabilities(strokes)
+    if alphabet == SYMBOLS and guides is None:
+        if model.has_free_head:
+            probabilities = model.free_probabilities(strokes)
+        else:
+            probabilities = model.predict_probabilities(strokes, alphabet, guides=None)
+        if isinstance(model, Recognizer):
+            _adjust_k_case(probabilities, strokes)
+        return probabilities
     return model.predict_probabilities(strokes, alphabet, guides=guides)
+
+
+def k_stem_geometry(strokes: Strokes) -> tuple[float, float, float] | None:
+    """Return aspect ratio, relative stem height and upper stem overhang."""
+    points = np.array([point for stroke in strokes for point in stroke], dtype=float)
+    if not points.size:
+        return None
+    x, y = (points - points.min(axis=0)).T
+    width, height = x.max(), y.max()
+    if not width or not height:
+        return None
+    left = y[x <= 0.3 * width]
+    right = y[x >= 0.6 * width]
+    return width / height, np.ptp(left) / height, (right.min() - left.min()) / height
+
+
+def _adjust_k_case(probabilities, strokes):
+    upper, lower = probabilities.get("K", 0), probabilities.get("k", 0)
+    if not upper or not lower:
+        return
+    mass = upper + lower
+    ranked = fold_case_probabilities(probabilities)
+    # Even a tie within the pair must outrank every other displayed answer.
+    if any(value >= mass / 2 for label, value in ranked.items() if label not in ("K", "k")):
+        return
+
+    geometry = k_stem_geometry(strokes)
+    if geometry is None:
+        return
+    aspect, stem, overhang = geometry
+    if aspect > 0.75:
+        return
+    if stem >= 0.85 and overhang <= K_STEM_OVERHANG_THRESHOLD:
+        # A full-height stem with an upper arm at its top favors uppercase K.
+        correction = -2.5
+    else:
+        # Start with the UJI trn correction and emphasize a clear ascender.
+        shape = (0.3226 - 0.4152 * (aspect - 0.72) / 0.20
+                 - 0.2017 * (stem - 0.94) / 0.10
+                 + 0.2038 * (overhang - 0.20) / 0.20)
+        correction = min(1.5, max(0, 0.75 * shape) + 2 * max(0, overhang - 0.22))
+    if not correction:
+        return
+    relative_lower = lower * np.exp(correction)
+    probabilities["k"] = mass * relative_lower / (upper + relative_lower)
+    probabilities["K"] = mass - probabilities["k"]
 
 
 def draw_stroke(painter: QPainter, stroke: Sequence[Point] | np.ndarray) -> None:
@@ -162,10 +216,13 @@ class Recognizer:
         return {str(label): float(p) for label, p in zip(labels[selected], probabilities)}
 
     def free_probabilities(self, strokes: Strokes) -> dict[str, float]:
+        click = self._click_probabilities(strokes, FREE_SYMBOLS)
+        if click is not None:
+            return click
         image = rasterize(strokes, min_span=SYMBOL_MIN_SPAN)
         scores = free_case_scores(self._features(image, self.weights), self.weights)
         probabilities = self._probabilities(scores, self.weights["free.labels"], FREE_SYMBOLS)
-        self._use_digit_scores(probabilities, self._digit_scores(strokes, image))
+        self._use_digit_scores(probabilities, strokes, image)
         return probabilities
 
     def predict_probabilities(self, strokes: Strokes, alphabet: str = SYMBOLS, *,
@@ -173,10 +230,14 @@ class Recognizer:
         labels = self.weights["labels"]
         if alphabet == digits:
             return self._probabilities(self._scores(rasterize(strokes), self.weights), labels, digits)
+        if alphabet in (SYMBOLS, PUNCTUATION):
+            click = self._click_probabilities(strokes, alphabet)
+            if click is not None:
+                return click
         geometry = guide_features(strokes, guides) if guides is not None else None
         image = rasterize(strokes, min_span=SYMBOL_MIN_SPAN)
         scores = self._scores(image, self.weights)
-        digit_scores = self._digit_scores(strokes, image, scores) if alphabet == SYMBOLS else None
+        shape_scores = scores
         if geometry is not None:
             # A single tap represents a period anywhere on the canvas.
             if geometry[0] > 0 or len({x for stroke in strokes for x, _ in stroke}) > 1:
@@ -184,28 +245,69 @@ class Recognizer:
                 hidden = np.maximum(w["hidden.weight"] @ geometry + w["hidden.bias"], 0)
                 scores = scores + w["strength"] * (w["output.weight"] @ hidden + w["output.bias"])
         probabilities = self._probabilities(scores, labels, alphabet)
-        if digit_scores is not None:
-            self._use_digit_scores(probabilities, digit_scores)
+        if alphabet == SYMBOLS:
+            self._use_digit_scores(probabilities, strokes, image, shape_scores)
         return probabilities
 
-    def _digit_scores(self, strokes, image, scores=None):
+    @staticmethod
+    def _click_probabilities(strokes, alphabet):
+        points = [tuple(point) for stroke in strokes for point in stroke]
+        if points and np.isfinite(points[0]).all() and all(point == points[0] for point in points):
+            return {label: float(label == ".") for label in alphabet}
+        return None
+
+    def _use_digit_scores(self, probabilities, strokes, image, scores=None):
         # The digit group fits even small drawings to the full raster.
         points = np.asarray([point for stroke in strokes for point in stroke], dtype=float)
+        width, height = np.ptp(points, axis=0)
+        span = max(width, height)
         repeated_tap = any(len(stroke) > 1 and np.all(np.asarray(stroke) == stroke[0])
                            for stroke in strokes)
-        if repeated_tap or np.ptp(points, axis=0).max() < SYMBOL_MIN_SPAN:
+        enlarged = False
+        if repeated_tap or span < SYMBOL_MIN_SPAN:
             try:
                 image = rasterize(strokes)
             except ValueError:
                 pass  # The drawing consists of taps.
             else:
                 scores = None
-        return scores if scores is not None else self._scores(image, self.weights)
-
-    def _use_digit_scores(self, probabilities, scores):
+                enlarged = span < SYMBOL_MIN_SPAN
+        if scores is None:
+            scores = self._scores(image, self.weights)
+        labels = self.weights["labels"]
         digit_mass = sum(probabilities[digit] for digit in digits)
-        digit_probs = self._probabilities(scores, self.weights["labels"], digits)
+        digit_probs = self._probabilities(scores, labels, digits)
+        if enlarged and span >= 6:
+            full = self._probabilities(scores, labels, SYMBOLS)
+            full_mass = sum(full[digit] for digit in digits)
+            other_mass = sum(p for label, p in probabilities.items() if label not in digits)
+            winner = max(probabilities, key=probabilities.get)
+            digit = max(digit_probs, key=digit_probs.get)
+            if other_mass and full_mass > digit_mass and self._can_boost_digits(
+                    strokes, width, height, winner, full_mass, digit):
+                new_mass = digit_mass + SMALL_DIGIT_WEIGHT * (full_mass - digit_mass)
+                for label in probabilities:
+                    if label not in digits:
+                        probabilities[label] *= (1 - new_mass) / other_mass
+                digit_mass = new_mass
         probabilities.update({digit: digit_mass * p for digit, p in digit_probs.items()})
+
+    @staticmethod
+    def _can_boost_digits(strokes, width, height, winner, confidence, digit):
+        if winner in ",:-":
+            return False
+        if winner in ".'":
+            paths = [np.asarray(stroke) for stroke in strokes if len(stroke)]
+            # A straight vertical 1 can look like a dot or apostrophe at the first scale.
+            if digit == "1" and width <= 0.05 * height:
+                return confidence >= 0.6
+            if winner == "'":
+                return False
+            span = max(width, height)
+            length = sum(np.linalg.norm(np.diff(path, axis=0), axis=1).sum() for path in paths)
+            closed = len(paths) == 1 and np.linalg.norm(paths[0][0] - paths[0][-1]) <= 0.15 * span
+            return length >= 1.8 * span and confidence >= (0.8 if closed else 0.95)
+        return confidence >= 0.95
 
     def predict(self, strokes: Strokes, alphabet: str = SYMBOLS, *,
                 guides: tuple[float, float] | None = None) -> str:

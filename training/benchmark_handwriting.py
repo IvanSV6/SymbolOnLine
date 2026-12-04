@@ -4,18 +4,22 @@ import argparse
 from collections import Counter, defaultdict
 from pathlib import Path
 from random import Random
-from string import ascii_letters, digits
+from string import digits
 from subprocess import CalledProcessError
 from zipfile import BadZipFile
 
+import numpy as np
+
 from hybrid import HybridRecognizer
-from recognizer import (CASE_PAIRS, GROUPS, MODEL as SYMBOLS_MODEL, SYMBOLS,
+from recognizer import (GROUPS, MODEL as SYMBOLS_MODEL, SYMBOLS,
                         WRITING_GUIDES, Recognizer, answer_probabilities, rank_answers)
 from training import pendigits, uji
 from trajectory import MODEL as TRAJECTORY_MODEL, TrajectoryRecognizer
 
 
-PAIRS = ("zZ", "sS", "O0", "o0", "Oo")
+LABEL_INDEX = {label: index for index, label in enumerate(SYMBOLS)}
+RESTRICTED = {label: (name, group) for name, group in GROUPS.items() if group != SYMBOLS
+              for label in group}
 
 
 def load_samples(uji_archive, pendigits_archive):
@@ -37,100 +41,80 @@ def load_samples(uji_archive, pendigits_archive):
     return {"UJI": uji_samples, "Pendigits": digit_samples}
 
 
+class Results:
+    def __init__(self):
+        self.matrices = defaultdict(lambda: np.zeros((len(SYMBOLS), len(SYMBOLS)), dtype=int))
+        self.confusions = defaultdict(Counter)
+
+    def record(self, key, truth, answer):
+        # A double answer is correct if either alias matches. For an error,
+        # keep the displayed pair in the report and use its first label in the matrix.
+        predicted = truth if truth in answer else answer[0]
+        self.matrices[key][LABEL_INDEX[truth], LABEL_INDEX[predicted]] += 1
+        if truth not in answer:
+            self.confusions[key][truth, "/".join(answer)] += 1
+
+    def aggregate(self, key, sources):
+        self.matrices[key] = sum(self.matrices[source] for source in sources)
+        for source in sources:
+            self.confusions[key].update(self.confusions[source])
+
+
 def benchmark(samples, *, symbols_model=SYMBOLS_MODEL,
-              trajectory_model=TRAJECTORY_MODEL, compare_free_heads=False):
-    image = Recognizer(symbols_model)
-    trajectory = TrajectoryRecognizer(trajectory_model)
-    models = [("Изображение", image), ("Траектория", trajectory),
-              ("Гибрид", HybridRecognizer(image, trajectory))]
+              trajectory_model=TRAJECTORY_MODEL, compare_free_heads=False, models=None):
+    if models is None:
+        image = Recognizer(symbols_model)
+        trajectory = TrajectoryRecognizer(trajectory_model)
+        models = [("Изображение", image), ("Траектория", trajectory),
+                  ("Гибрид", HybridRecognizer(image, trajectory))]
     if compare_free_heads and not all(model.has_free_head for _, model in models):
         raise ValueError("Both model archives must contain trained free-writing heads.")
-    configurations = [
-        (name + suffix, model, guides)
-        for name, model in models
-        for suffix, guides in (("", None), (" с линиями", WRITING_GUIDES))
-    ]
-    groups = {label: name for name, alphabet in GROUPS.items()
-              if alphabet != SYMBOLS for label in alphabet}
-    totals, correct, confusions, presentation = Counter(), Counter(), Counter(), Counter()
-    case_labels = set("".join(CASE_PAIRS))
-    for source, records in samples.items():
-        for label, strokes in records:
-            rows = ("Всего", source, groups[label])
-            pairs = [pair for pair in PAIRS if label in pair]
-            rows += tuple("/".join(pair) for pair in pairs)
-            totals.update(rows)
-            for name, model, guides in configurations:
-                probabilities = model.predict_probabilities(strokes, SYMBOLS, guides=guides)
-                answer = max(probabilities, key=probabilities.__getitem__)
-                if answer == label:
-                    correct.update((row, name) for row in rows)
-                elif any(answer in pair for pair in pairs):
-                    confusions[label, answer, name] += 1
-                displayed = rank_answers(probabilities, guides=guides)[0][0]
-                comparison = (("before", (answer,)), ("after", displayed))
-                if compare_free_heads:
-                    learned = (rank_answers(answer_probabilities(model, strokes), guides=None)[0][0]
-                               if guides is None else displayed)
-                    comparison = (("before", displayed), ("after", learned))
-                for version, labels in comparison:
-                    record_presentation(presentation, (name, version, "Все"), label, labels)
-                    if label in case_labels:
-                        record_presentation(presentation, (name, version, "Семь пар"), label, labels)
-    return [name for name, _, _ in configurations], totals, correct, confusions, presentation
+    result = Results()
+    scopes = ["Точный", "Как в окне", *[name for name, group in GROUPS.items() if group != SYMBOLS]]
+    if compare_free_heads:
+        scopes.append("Суммирование")
+    for name, model in models:
+        for guides, mode in ((None, "без линий"), (WRITING_GUIDES, "с линиями")):
+            for source, rows in samples.items():
+                source_mode = "с имитацией линий" if guides and source == "Pendigits" else mode
+                for truth, strokes in rows:
+                    raw = model.predict_probabilities(strokes, guides=guides)
+                    result.record((source, name, source_mode, "Точный"), truth,
+                                  (max(raw, key=raw.get),))
+                    probabilities = answer_probabilities(model, strokes, guides=guides)
+                    result.record((source, name, source_mode, "Как в окне"), truth,
+                                  rank_answers(probabilities, guides=guides)[0][0])
+                    group_name, group = RESTRICTED[truth]
+                    restricted = answer_probabilities(model, strokes, group, guides=guides)
+                    result.record((source, name, source_mode, group_name), truth,
+                                  rank_answers(restricted, group, guides=guides)[0][0])
+                    if compare_free_heads:
+                        result.record((source, name, source_mode, "Суммирование"), truth,
+                                      rank_answers(raw, guides=guides)[0][0])
+            if len(samples) > 1:
+                for scope in scopes:
+                    keys = [(source, name, "с имитацией линий" if guides and source == "Pendigits"
+                             else mode, scope) for source in samples]
+                    result.aggregate(("Всего", name, mode, scope),
+                                     [key for key in keys if key in result.matrices])
+    return result
 
 
-def record_presentation(counts, key, label, labels):
-    letter = label in ascii_letters
-    right_letter = letter and labels[0].lower() == label.lower()
-    single = len(labels) == 1
-    counts[*key, "total"] += 1
-    counts[*key, "letters"] += letter
-    counts[*key, "right_letter"] += right_letter
-    counts[*key, "right_single"] += right_letter and single
-    counts[*key, "right_case"] += letter and labels == (label,)
-    counts[*key, "double"] += not single
-    counts[*key, "right_answer"] += label in labels
-
-
-def print_results(names, totals, correct, confusions, presentation, *, compare_free_heads=False):
-    print("| Выборка | Образцов | " + " | ".join(names) + " |")
-    print("| --- |" + " ---: |" * (len(names) + 1))
-    rows = ["Всего", "UJI", "Pendigits", *(name for name, alphabet in GROUPS.items()
-                                           if alphabet != SYMBOLS), *map("/".join, PAIRS)]
-    for row in rows:
-        count = totals[row]
-        cells = [f"{correct[row, name]} ({correct[row, name] / count:.2%})" for name in names]
-        print("| " + " | ".join([row, str(count), *cells]) + " |")
-    print("\n| Ошибка | " + " | ".join(names) + " |")
-    print("| --- |" + " ---: |" * len(names))
-    for pair in PAIRS:
-        for label, answer in (pair, pair[::-1]):
-            cells = [str(confusions[label, answer, name]) for name in names]
-            print("| " + " | ".join([f"{label} → {answer}", *cells]) + " |")
-    for subset in ("Все", "Семь пар"):
-        heading = "Все образцы" if subset == "Все" else subset
-        versions = "суммирование → обученный выход" if compare_free_heads else "ответы до → после группировки"
-        print(f"\n{heading} · {versions}")
-        measures = [("right_letter", "letters", "Верная буква"),
-                    ("right_case", "letters", "Точный регистр"),
-                    ("right_case", "right_single", "Регистр среди верных одиночных"),
-                    ("double", "total", "Двойные ответы")]
-        if compare_free_heads:
-            measures.insert(0, ("right_answer", "total", "Верный класс"))
-        print("\n| Конфигурация | " + " | ".join(title for _, _, title in measures) + " |")
-        print("| --- |" + " ---: |" * len(measures))
-        for name in names:
-            ratios = []
-            for measure, denominator, _ in measures:
-                values = []
-                for version in ("before", "after"):
-                    hits = presentation[name, version, subset, measure]
-                    count = presentation[name, version, subset, denominator]
-                    values.append(f"{hits}/{count} ({hits / count:.2%})" if count else "—")
-                ratios.append(" → ".join(values))
-            print("| " + " | ".join([name, *ratios]) + " |")
-
+def print_results(result):
+    print("| Источник | Модель | Линии | Алфавит и ответ | Accuracy | Macro recall | Топ-15 ошибок |")
+    print("| --- | --- | --- | --- | ---: | ---: | --- |")
+    for key, matrix in result.matrices.items():
+        total = matrix.sum()
+        if not total:
+            continue
+        support = matrix.sum(axis=1)
+        present = support > 0
+        correct = matrix.diagonal()
+        recall = (correct[present] / support[present]).mean()
+        errors = ", ".join(f"{truth} -> {answer} ({count})"
+                           for (truth, answer), count in result.confusions[key].most_common(15))
+        print("| " + " | ".join((*key, f"{correct.sum()}/{total} ({correct.sum() / total:.2%})",
+                                f"{recall:.2%} ({present.sum()} класс.)", errors or "—")) + " |")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -146,7 +130,7 @@ def main():
                            trajectory_model=args.trajectory_model, compare_free_heads=args.compare_free_heads)
     except (OSError, ValueError, KeyError, BadZipFile, CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
-    print_results(*result, compare_free_heads=args.compare_free_heads)
+    print_results(result)
 
 
 if __name__ == "__main__":

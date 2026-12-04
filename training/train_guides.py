@@ -6,19 +6,17 @@ import numpy as np
 import torch
 from torch import nn
 
-from recognizer import GUIDE_MODEL, SYMBOL_MIN_SPAN, WRITING_GUIDES, Recognizer, guide_features, rasterize
-from training.uji import writer_records
+from recognizer import GUIDE_MODEL, MODEL, SYMBOL_MIN_SPAN, WRITING_GUIDES, Recognizer, guide_features, rasterize
+from training.split import split_uji
 
 
-def train(archive: Path, output: Path):
+def train(archive: Path, output: Path, *, symbols_model=MODEL):
     torch.manual_seed(189)
     torch.set_num_threads(2)
-    model = Recognizer()
-    records = list(writer_records(archive, "trn"))
-    writers = sorted({writer for writer, _, _ in records})
-    validation_writers = set(np.random.default_rng(189).choice(writers, 8, replace=False))
-    validation = [(label, s) for writer, label, s in records if writer in validation_writers]
-    train_rows = [(label, s) for writer, label, s in records if writer not in validation_writers]
+    model = Recognizer(symbols_model)
+    fit, held_out = split_uji(archive)
+    validation = [(label, s) for _, label, s in held_out]
+    train_rows = [(label, s) for _, label, s in fit]
     labels = list(model.weights["labels"])
     x = torch.from_numpy(np.stack([guide_features(s, WRITING_GUIDES) for _, s in train_rows]))
     y = torch.tensor([labels.index(label) for label, _ in train_rows])
@@ -55,7 +53,7 @@ def train(archive: Path, output: Path):
             best_count, best_strength = count, strength
     weights["strength"] = np.float32(best_strength)
     np.savez_compressed(output, **weights)
-    print("Validation writers:", ", ".join(sorted(validation_writers)))
+    print("Validation writers:", sorted({writer for writer, _, _ in held_out}))
     print("Selected:", best_strength)
 
 
@@ -63,5 +61,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("uji", type=Path)
     parser.add_argument("--output", type=Path, default=GUIDE_MODEL)
+    parser.add_argument("--symbols-model", type=Path, default=MODEL)
     args = parser.parse_args()
-    train(args.uji, args.output)
+    train(args.uji, args.output, symbols_model=args.symbols_model)

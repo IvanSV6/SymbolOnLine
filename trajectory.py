@@ -53,6 +53,9 @@ class TrajectoryRecognizer:
 
     def free_probabilities(self, strokes):
         w = self.weights
+        click = Recognizer._click_probabilities(strokes, FREE_SYMBOLS)
+        if click is not None:
+            return click
         features = trajectory_features(strokes, float(w["min_span"]), float(w["step"]))
         if len(features) == 1:
             return {label: float(label == ".") for label in FREE_SYMBOLS}
@@ -61,6 +64,10 @@ class TrajectoryRecognizer:
 
     def predict_probabilities(self, strokes, alphabet=SYMBOLS, *, guides=None):
         w = self.weights
+        if alphabet in (SYMBOLS, PUNCTUATION):
+            click = Recognizer._click_probabilities(strokes, alphabet)
+            if click is not None:
+                return click
         features = trajectory_features(strokes, float(w["min_span"]), float(w["step"]))
         scores = self.scores(features)
         if len(features) == 1 and alphabet in (SYMBOLS, PUNCTUATION):
