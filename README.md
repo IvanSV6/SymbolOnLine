@@ -332,3 +332,42 @@ curl.exe -fLsS 'https://archive.ics.uci.edu/static/public/177/uji+pen+characters
 .\venv\Scripts\python.exe -m training.train_guides $uji
 .\venv\Scripts\python.exe -m training.evaluate $uji --uji
 ```
+
+## Траектории кириллицы и запись почерка
+
+Синтетический набор покрывает 66 русских букв, 10 цифр и 16 знаков. У каждой
+записи есть `label`, `strokes`, `writer_id`, `split` и `source`.
+Синтетические записи также содержат `style`. Передавайте `record.strokes`
+из `training.cyrillic_data.read_records()` в
+`rasterize(record.strokes, min_span=SYMBOL_MIN_SPAN)` и
+`trajectory_features(record.strokes)`. Классы перечислены в
+`training.cyrillic_data.CLASSES`.
+
+```powershell
+.\venv\Scripts\python.exe training/cyrillic_data.py
+.\venv\Scripts\python.exe training/preview_cyrillic.py
+.\venv\Scripts\python.exe -m pip install PyQt6
+.\venv\Scripts\python.exe training/collect_cyrillic.py
+```
+
+Оба скрипта сборки принимают `--uji путь.zip`, `--pendigits путь.zip` и
+`--tracked путь.zip`. Для Pendigits используется исходный UNIPEN из архива
+и доступная в PATH команда `gzip`. Для `--tracked` используйте ZIP
+репозитория [Russian Handwritings Tracked](https://github.com/Skvayzer/russian_handwritings_tracked)
+целиком. В ZIP прописные и строчные имена файлов различаются даже на Windows.
+Исходный корпус [Yacenko и Smirnov, CC BY 4.0](https://data.mendeley.com/datasets/3h6h5d7xg2/1)
+содержит координаты и интервалы времени. Границы штрихов здесь
+восстанавливаются приблизительно по паузам и скачкам пера. При импорте
+отсеиваются траектории с избытком микроштрихов, случайными оторванными точками,
+крайне сплющенными пропорциями или потерянными либо смещёнными точками у Ё/ё.
+Сборщик датасета выводит количество сохранённых и отсеянных планшетных записей.
+
+В сборщике выберите автора, выборку, режим и число повторов. Рисуйте мышью,
+сохраняйте кнопкой «Сохранить», через Space или Enter. Esc и Backspace очищают
+холст. «Отменить запись» удаляет последний сохранённый образец при пустом
+холсте. Сеанс можно продолжить под тем же именем и в той же выборке. Кнопка
+«Превью» открывает сравнение с синтетикой и сохраняет PNG.
+
+Сборщик пишет JSONL в `data/cyrillic_custom/`. Следующая сборка датасета
+автоматически включает эти записи. Готовые выборки находятся в `data/cyrillic/`,
+PNG-листы и сравнения почерка — в `artifacts/cyrillic_preview/`.

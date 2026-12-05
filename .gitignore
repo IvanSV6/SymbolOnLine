@@ -3,3 +3,6 @@ venv/
 .idea/
 __pycache__/
 *.py[cod]
+/artifacts/cyrillic_preview/
+/data/cyrillic/
+/data/cyrillic_custom/
