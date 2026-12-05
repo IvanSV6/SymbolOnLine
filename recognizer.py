@@ -27,7 +27,7 @@ GROUPS = {"Все символы": SYMBOLS, "Цифры": digits, "A–Z": ascii
           "a–z": ascii_lowercase, "Знаки": PUNCTUATION}
 LATIN_GROUPS = {**GROUPS, "Буквы": ascii_uppercase + ascii_lowercase}
 CASE_PAIRS = ("Zz", "Ss", "Cc", "Oo", "Vv", "Ww", "Xx")
-CYRILLIC_PAIRS = tuple(c + c.lower() for c in "ОСКПШЩМНЖХИЛЦЭЮЯ")
+CYRILLIC_PAIRS = tuple(c + c.lower() for c in "ОСКПШЩМНЖХИЛЦЭЮЯЪЫЬЙФЧ")
 CYRILLIC_GROUPS = {"Все символы": CYRILLIC, "Буквы": CYRILLIC_LETTERS,
                    "Цифры": digits, "Знаки": PUNCTUATION}
 CASE_FOLD = {lower: upper for upper, lower in CASE_PAIRS}

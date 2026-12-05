@@ -69,17 +69,21 @@ class CyrillicRecognitionTests(unittest.TestCase):
                 self.assertEqual(model.predict_probabilities([[(41, 90)]], CYRILLIC_GROUPS[group])["."], 1)
         self.assertNotIn("guide_weights", self.image.__dict__)
 
-    def test_exactly_sixteen_double_answers(self):
-        pairs = {tuple(c + c.lower()) for c in "ОСКПШЩМНЖХИЛЦЭЮЯ"}
+    def test_exactly_twenty_two_double_answers(self):
+        pairs = {tuple(c + c.lower()) for c in "ОСКПШЩМНЖХИЛЦЭЮЯЪЫЬЙФЧ"}
         scores = dict.fromkeys(CYRILLIC, 1 / 92)
         ranked = rank_answers(scores, CYRILLIC)
         self.assertEqual(ranked, rank_answers(scores))
-        self.assertEqual(len(ranked), 76)
+        self.assertEqual(len(ranked), 70)
         self.assertEqual({pair for pair, _ in ranked if len(pair) == 2}, pairs)
         self.assertAlmostEqual(sum(value for _, value in ranked), 1)
         for upper, lower in pairs:
             scores = {upper: .26, lower: .26, "0": .48}
             self.assertEqual(rank_answers(scores, CYRILLIC)[0], ((upper, lower), .52))
+        for upper in "ЁВЗТ":
+            scores = {upper: .26, upper.lower(): .25, "0": .49}
+            self.assertEqual(rank_answers(scores, CYRILLIC),
+                             [(("0",), .49), ((upper,), .26), ((upper.lower(),), .25)])
 
     def test_small_digits(self):
         for label, variants in DEMO.items():
