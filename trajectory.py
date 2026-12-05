@@ -1,7 +1,7 @@
 """Online symbol recognition from ordered pen trajectories."""
 import numpy as np
 
-from recognizer import (FREE_SYMBOLS, MODELS_DIR, PUNCTUATION, SYMBOL_MIN_SPAN, SYMBOLS, Recognizer,
+from recognizer import (CYRILLIC, FREE_SYMBOLS, MODELS_DIR, PUNCTUATION, SYMBOL_MIN_SPAN, Recognizer,
                         free_case_scores, guide_features, normalized_strokes)
 
 MODEL = MODELS_DIR / "trajectory.npz"
@@ -29,6 +29,7 @@ class TrajectoryRecognizer:
     def __init__(self, path=MODEL):
         with np.load(path, allow_pickle=False) as archive:
             self.weights = dict(archive)
+        self.alphabet = "".join(self.weights["labels"])
 
     @property
     def has_free_head(self):
@@ -62,17 +63,19 @@ class TrajectoryRecognizer:
         scores = free_case_scores(self.hidden_state(features), w)
         return Recognizer._probabilities(scores, w["free.labels"], FREE_SYMBOLS)
 
-    def predict_probabilities(self, strokes, alphabet=SYMBOLS, *, guides=None):
+    def predict_probabilities(self, strokes, alphabet=None, *, guides=None):
         w = self.weights
-        if alphabet in (SYMBOLS, PUNCTUATION):
+        if alphabet is None:
+            alphabet = self.alphabet
+        if alphabet in (self.alphabet, PUNCTUATION):
             click = Recognizer._click_probabilities(strokes, alphabet)
             if click is not None:
                 return click
         features = trajectory_features(strokes, float(w["min_span"]), float(w["step"]))
         scores = self.scores(features)
-        if len(features) == 1 and alphabet in (SYMBOLS, PUNCTUATION):
+        if len(features) == 1 and alphabet in (self.alphabet, PUNCTUATION):
             return {label: float(label == ".") for label in alphabet}
-        if guides is not None:
+        if guides is not None and self.alphabet != CYRILLIC:
             geometry = guide_features(strokes, guides)
             hidden = np.maximum(0, w["guide.0.weight"] @ geometry + w["guide.0.bias"])
             scores += w["strength"] * (w["guide.2.weight"] @ hidden + w["guide.2.bias"])

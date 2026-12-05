@@ -23,9 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
+from alphabets import CYRILLIC as CLASSES
 from training.cyrillic_glyphs import GLYPHS, LETTERS, SEMI_PRINT
 
-CLASSES = LETTERS + digits + "".join(label for label in GLYPHS if label not in LETTERS + digits)
 UJI_LETTERS = dict(zip("АВЕКМНОРСТХаекорсух", "ABEKMHOPCTXaekopcyx", strict=True))
 UNIQUE_LETTERS = "".join(label for label in LETTERS if label not in UJI_LETTERS)
 SPLITS = ("train", "val", "test")
@@ -54,6 +54,19 @@ def read_records(path: Path) -> Iterable[Record]:
             row = json.loads(line)
             row["strokes"] = [[tuple(point) for point in stroke] for stroke in row["strokes"]]
             yield Record(**row)
+
+
+def base_records(split, directory=DATA_DIR):
+    rows = list(read_records(directory / f"{split}.jsonl"))
+    if any(row.split != split for row in rows):
+        raise ValueError(f"Unexpected split in {split}.jsonl")
+    # The builder may already have copied custom records into these files.
+    return [row for row in rows if row.source != "custom"]
+
+
+def custom_records(split, directory=CUSTOM_DIR):
+    return [row for path in sorted(directory.glob("*.jsonl"))
+            for row in read_records(path) if row.split == split]
 
 
 def write_records(path: Path, rows: Iterable[Record]) -> None:
@@ -308,9 +321,7 @@ def tracked_records(path: Path, *, rejected=None) -> Iterable[Record]:
 
 def build_dataset(*, seed=42, repeats=2, uji=None, pendigits=None, tracked=None,
                   custom=None, tracked_rejected=None):
-    from recognizer import PUNCTUATION
-
-    if CLASSES != LETTERS + digits + PUNCTUATION:
+    if set(GLYPHS) != set(CLASSES):
         raise ValueError("Шаблоны должны покрывать все классы проекта")
     if repeats < 1:
         raise ValueError("Число повторов должно быть положительным")

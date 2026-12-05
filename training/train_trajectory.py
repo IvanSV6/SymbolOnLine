@@ -15,10 +15,10 @@ from trajectory import MODEL, STEP, TrajectoryRecognizer, trajectory_features
 
 
 class Network(nn.Module):
-    def __init__(self):
+    def __init__(self, classes=len(SYMBOLS)):
         super().__init__()
         self.gru = nn.GRU(5, 64, batch_first=True)
-        self.head = nn.Linear(64, len(SYMBOLS))
+        self.head = nn.Linear(64, classes)
 
     def features(self, sequences):
         padded = pad_sequence(sequences, batch_first=True)

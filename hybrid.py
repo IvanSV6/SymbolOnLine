@@ -3,9 +3,10 @@ from string import digits
 
 import numpy as np
 
-from recognizer import SYMBOL_MIN_SPAN, SYMBOLS
+from recognizer import CYRILLIC, SYMBOL_MIN_SPAN
 
 FREE_TRAJECTORY_WEIGHT = 0.5
+CYRILLIC_TRAJECTORY_WEIGHT = 0.5
 GUIDED_TRAJECTORY_WEIGHT = 0.4
 
 
@@ -17,10 +18,13 @@ def combine(image, trajectory, trajectory_weight):
 
 
 class HybridRecognizer:
-    def __init__(self, image, trajectory, *, free_weight=FREE_TRAJECTORY_WEIGHT,
+    def __init__(self, image, trajectory, *, free_weight=None,
                  guided_weight=GUIDED_TRAJECTORY_WEIGHT, protect_small_digits=True):
         self.image = image
+        self.alphabet = image.alphabet
         self.trajectory = trajectory
+        if free_weight is None:
+            free_weight = CYRILLIC_TRAJECTORY_WEIGHT if self.alphabet == CYRILLIC else FREE_TRAJECTORY_WEIGHT
         self.free_weight = free_weight
         self.guided_weight = guided_weight
         self.protect_small_digits = protect_small_digits
@@ -39,16 +43,18 @@ class HybridRecognizer:
             return weight
         points = [point for stroke in strokes for point in stroke]
         span = np.ptp(points, axis=0).max()
-        # Trust the enlarged raster for tiny digits, then fade back to the
-        # usual fusion strength over the upper half of the small-symbol range.
         if 0 < span < SYMBOL_MIN_SPAN:
             return weight * max(0, 2 * span / SYMBOL_MIN_SPAN - 1)
         return weight
 
-    def predict_probabilities(self, strokes, alphabet=SYMBOLS, *, guides=None):
+    def predict_probabilities(self, strokes, alphabet=None, *, guides=None):
+        if alphabet is None:
+            alphabet = self.alphabet
+        if self.alphabet == CYRILLIC:
+            guides = None
         image = self.image.predict_probabilities(strokes, alphabet, guides=guides)
         weight = self.free_weight if guides is None else self.guided_weight
-        if alphabet == SYMBOLS:
+        if alphabet == self.alphabet or (self.alphabet == CYRILLIC and alphabet == digits):
             weight = self._small_digit_weight(strokes, image, weight)
         if not weight:
             return image

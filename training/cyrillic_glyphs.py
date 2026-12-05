@@ -7,8 +7,7 @@ produces a semi-print form with rounded corners and different pen habits.
 A None template is generated as a smooth parametric oval.
 """
 
-UPPERCASE = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
-LETTERS = UPPERCASE + UPPERCASE.lower()
+from alphabets import CYRILLIC_LETTERS as LETTERS, UPPERCASE
 
 GLYPHS = {
     "А": ("1a428a/2868", "~1a25326175 8a/3868"),

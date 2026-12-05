@@ -10,6 +10,8 @@ from numpy.lib.stride_tricks import sliding_window_view
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF
 
+from alphabets import CYRILLIC, CYRILLIC_LETTERS, PUNCTUATION
+
 type Point = tuple[float, float]
 type Strokes = Sequence[Sequence[Point]]
 
@@ -17,33 +19,39 @@ MODELS_DIR = Path(__file__).with_name("models")
 MODEL = MODELS_DIR / "symbols.npz"
 GUIDE_MODEL = MODELS_DIR / "guides.npz"
 WRITING_GUIDES = (120.0, 203.2)
-PUNCTUATION = """.,;:?!'"()%-@$<>"""
 SYMBOL_MIN_SPAN = 60
 SMALL_DIGIT_WEIGHT = 0.75
 K_STEM_OVERHANG_THRESHOLD = 0.04
 SYMBOLS = digits + ascii_uppercase + ascii_lowercase + PUNCTUATION
 GROUPS = {"Все символы": SYMBOLS, "Цифры": digits, "A–Z": ascii_uppercase,
           "a–z": ascii_lowercase, "Знаки": PUNCTUATION}
+LATIN_GROUPS = {**GROUPS, "Буквы": ascii_uppercase + ascii_lowercase}
 CASE_PAIRS = ("Zz", "Ss", "Cc", "Oo", "Vv", "Ww", "Xx")
+CYRILLIC_PAIRS = tuple(c + c.lower() for c in "ОСКПШЩМНЖХИЛЦЭЮЯ")
+CYRILLIC_GROUPS = {"Все символы": CYRILLIC, "Буквы": CYRILLIC_LETTERS,
+                   "Цифры": digits, "Знаки": PUNCTUATION}
 CASE_FOLD = {lower: upper for upper, lower in CASE_PAIRS}
 FREE_SYMBOLS = "".join(label for label in SYMBOLS if label not in CASE_FOLD)
 
 
-def fold_case_probabilities(probabilities):
+def fold_case_probabilities(probabilities, pairs=CASE_PAIRS):
     scores = probabilities.copy()
-    for lower, upper in CASE_FOLD.items():
+    for upper, lower in pairs:
         if lower in scores:
             scores[upper] = scores.get(upper, 0) + scores.pop(lower)
     return scores
 
 
-def rank_answers(probabilities, alphabet=SYMBOLS, *, guides=None):
+def rank_answers(probabilities, alphabet=None, *, guides=None):
     """Rank classes after folding the free-writing pairs into their uppercase labels."""
+    if alphabet is None:
+        alphabet = CYRILLIC if any(c in probabilities for c in CYRILLIC_LETTERS) else SYMBOLS
     scores = probabilities
     aliases = {}
-    if alphabet == SYMBOLS and guides is None:
-        scores = fold_case_probabilities(probabilities)
-        aliases = dict(CASE_PAIRS)
+    if alphabet in (CYRILLIC, CYRILLIC_LETTERS) or (alphabet == SYMBOLS and guides is None):
+        pairs = CASE_PAIRS if alphabet == SYMBOLS else CYRILLIC_PAIRS
+        scores = fold_case_probabilities(probabilities, pairs)
+        aliases = dict(pairs)
     ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
     return [((label, aliases[label]) if label in aliases else (label,), value)
             for label, value in ranked]
@@ -55,7 +63,9 @@ def free_case_scores(features, weights):
             + weights["free.output.weight"] @ residual + weights["free.output.bias"])
 
 
-def answer_probabilities(model, strokes, alphabet=SYMBOLS, *, guides=None):
+def answer_probabilities(model, strokes, alphabet=None, *, guides=None):
+    if alphabet is None:
+        alphabet = model.alphabet
     if alphabet == SYMBOLS and guides is None:
         if model.has_free_head:
             probabilities = model.free_probabilities(strokes)
@@ -184,6 +194,7 @@ class Recognizer:
     def __init__(self, path=MODEL) -> None:
         with np.load(path, allow_pickle=False) as archive:
             self.weights = dict(archive)
+        self.alphabet = "".join(self.weights["labels"])
 
     @property
     def has_free_head(self):
@@ -225,12 +236,16 @@ class Recognizer:
         self._use_digit_scores(probabilities, strokes, image)
         return probabilities
 
-    def predict_probabilities(self, strokes: Strokes, alphabet: str = SYMBOLS, *,
+    def predict_probabilities(self, strokes: Strokes, alphabet: str | None = None, *,
                               guides: tuple[float, float] | None = None) -> dict[str, float]:
         labels = self.weights["labels"]
+        if alphabet is None:
+            alphabet = self.alphabet
+        if self.alphabet == CYRILLIC:
+            guides = None
         if alphabet == digits:
             return self._probabilities(self._scores(rasterize(strokes), self.weights), labels, digits)
-        if alphabet in (SYMBOLS, PUNCTUATION):
+        if alphabet in (self.alphabet, PUNCTUATION):
             click = self._click_probabilities(strokes, alphabet)
             if click is not None:
                 return click
@@ -245,7 +260,7 @@ class Recognizer:
                 hidden = np.maximum(w["hidden.weight"] @ geometry + w["hidden.bias"], 0)
                 scores = scores + w["strength"] * (w["output.weight"] @ hidden + w["output.bias"])
         probabilities = self._probabilities(scores, labels, alphabet)
-        if alphabet == SYMBOLS:
+        if alphabet == self.alphabet:
             self._use_digit_scores(probabilities, strokes, image, shape_scores)
         return probabilities
 
@@ -278,7 +293,7 @@ class Recognizer:
         digit_mass = sum(probabilities[digit] for digit in digits)
         digit_probs = self._probabilities(scores, labels, digits)
         if enlarged and span >= 6:
-            full = self._probabilities(scores, labels, SYMBOLS)
+            full = self._probabilities(scores, labels, self.alphabet)
             full_mass = sum(full[digit] for digit in digits)
             other_mass = sum(p for label, p in probabilities.items() if label not in digits)
             winner = max(probabilities, key=probabilities.get)
@@ -309,7 +324,7 @@ class Recognizer:
             return length >= 1.8 * span and confidence >= (0.8 if closed else 0.95)
         return confidence >= 0.95
 
-    def predict(self, strokes: Strokes, alphabet: str = SYMBOLS, *,
+    def predict(self, strokes: Strokes, alphabet: str | None = None, *,
                 guides: tuple[float, float] | None = None) -> str:
         probabilities = self.predict_probabilities(strokes, alphabet, guides=guides)
         return max(probabilities, key=probabilities.__getitem__)

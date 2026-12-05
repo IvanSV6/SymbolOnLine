@@ -2,15 +2,16 @@ import argparse
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPaintEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
 
-from hybrid import FREE_TRAJECTORY_WEIGHT, GUIDED_TRAJECTORY_WEIGHT, HybridRecognizer
-from recognizer import (GROUPS, MODEL as SYMBOLS_MODEL, WRITING_GUIDES, Point, Recognizer,
+from hybrid import HybridRecognizer
+from recognizer import (CYRILLIC_GROUPS, LATIN_GROUPS, MODELS_DIR, MODEL as SYMBOLS_MODEL,
+                        WRITING_GUIDES, Point, Recognizer,
                         answer_probabilities, draw_stroke, rank_answers)
 from trajectory import MODEL as TRAJECTORY_MODEL, TrajectoryRecognizer
 
@@ -127,6 +128,9 @@ class MainWindow(QWidget):
         self.setWindowTitle("Распознавание символов")
         self.setStyleSheet(WORKSPACE_STYLE)
         self.recognizer = Recognizer(symbols_model)
+        self.latin_recognizer = self.recognizer
+        self.latin_trajectory_model = trajectory_model
+        self.latin_guides = False
         self.trajectory_model = trajectory_model
         self.trajectory_recognizer = None
         self.hybrid_recognizer = None
@@ -141,6 +145,10 @@ class MainWindow(QWidget):
         instruction.setObjectName("instruction")
         instruction.setWordWrap(True)
         options.addWidget(instruction, 1)
+        self.language = QComboBox()
+        self.language.setAccessibleName("Алфавит")
+        self.language.addItems(["Латиница", "Кириллица"])
+        options.addWidget(self.language)
         self.guide_toggle = QCheckBox("Разлиновка")
         options.addWidget(self.guide_toggle)
         model_label = QLabel("Модель")
@@ -152,7 +160,7 @@ class MainWindow(QWidget):
         options.addWidget(self.model)
         self.group = QComboBox()
         self.group.setAccessibleName("Группа символов")
-        for name, alphabet in GROUPS.items():
+        for name, alphabet in LATIN_GROUPS.items():
             self.group.addItem(name, alphabet)
         options.addWidget(self.group)
         layout.addLayout(options)
@@ -229,6 +237,7 @@ class MainWindow(QWidget):
         self.group.currentIndexChanged.connect(self.recognition_options_changed)
         self.model.currentIndexChanged.connect(self.change_model)
         self.guide_toggle.toggled.connect(self.toggle_guides)
+        self.language.currentIndexChanged.connect(self.change_language)
 
         self.reset_result()
         self.resize(800, 535)
@@ -237,6 +246,37 @@ class MainWindow(QWidget):
         self.result.setText("—")
         self.probability_panel.hide()
         self.status.clear()
+
+    def change_language(self, index: int) -> None:
+        cyrillic = index == 1
+        try:
+            image = Recognizer(MODELS_DIR / "cyrillic_symbols.npz") if cyrillic else self.latin_recognizer
+        except (OSError, ValueError) as error:
+            with QSignalBlocker(self.language):
+                self.language.setCurrentIndex(0)
+            self.status.setText(f"Не удалось загрузить модель кириллицы. {error}")
+            return
+        self.recognizer = image
+        self.trajectory_model = MODELS_DIR / "cyrillic_trajectory.npz" if cyrillic else self.latin_trajectory_model
+        self.trajectory_recognizer = self.hybrid_recognizer = None
+        if cyrillic:
+            self.latin_guides = self.guide_toggle.isChecked()
+        with QSignalBlocker(self.guide_toggle):
+            self.guide_toggle.setChecked(not cyrillic and self.latin_guides)
+        self.guide_toggle.setEnabled(not cyrillic)
+        self.guide_toggle.setToolTip("Разлиновка для кириллицы пока не поддерживается" if cyrillic else "")
+        self.canvas.guides = WRITING_GUIDES if self.guide_toggle.isChecked() else None
+        self.canvas.update()
+        previous = self.group.currentText()
+        if previous in ("A–Z", "a–z"):
+            previous = "Буквы"
+        groups = CYRILLIC_GROUPS if cyrillic else LATIN_GROUPS
+        with QSignalBlocker(self.group):
+            self.group.clear()
+            for name, alphabet in groups.items():
+                self.group.addItem(name, alphabet)
+            self.group.setCurrentText(previous)
+        self.change_model(self.model.currentIndex())
 
     def toggle_guides(self, enabled: bool) -> None:
         self.canvas.guides = WRITING_GUIDES if enabled else None
@@ -253,10 +293,7 @@ class MainWindow(QWidget):
         if index in (1, 2) and self.trajectory_recognizer is None:
             try:
                 self.trajectory_recognizer = TrajectoryRecognizer(self.trajectory_model)
-                self.hybrid_recognizer = HybridRecognizer(
-                    self.recognizer, self.trajectory_recognizer,
-                    free_weight=FREE_TRAJECTORY_WEIGHT, guided_weight=GUIDED_TRAJECTORY_WEIGHT,
-                )
+                self.hybrid_recognizer = HybridRecognizer(self.recognizer, self.trajectory_recognizer)
             except (ValueError, OSError) as error:
                 self.model.setCurrentIndex(0)
                 self.status.setText(f"Не удалось загрузить модель траектории. {error}")
@@ -315,6 +352,7 @@ def main() -> int:
     app = QApplication([sys.argv[0], *qt_options])
     app.setApplicationName("SymbolOnLine")
     window = MainWindow(args.symbols_model, args.trajectory_model)
+    window.model.setCurrentText("Гибридная")
     window.show()
     return app.exec()
 
