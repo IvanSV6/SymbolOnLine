@@ -130,7 +130,7 @@ class MainWindow(QWidget):
         self.recognizer = Recognizer(symbols_model)
         self.latin_recognizer = self.recognizer
         self.latin_trajectory_model = trajectory_model
-        self.latin_guides = False
+        self.guide_preferences = [False, False]
         self.trajectory_model = trajectory_model
         self.trajectory_recognizer = None
         self.hybrid_recognizer = None
@@ -259,12 +259,8 @@ class MainWindow(QWidget):
         self.recognizer = image
         self.trajectory_model = MODELS_DIR / "cyrillic_trajectory.npz" if cyrillic else self.latin_trajectory_model
         self.trajectory_recognizer = self.hybrid_recognizer = None
-        if cyrillic:
-            self.latin_guides = self.guide_toggle.isChecked()
         with QSignalBlocker(self.guide_toggle):
-            self.guide_toggle.setChecked(not cyrillic and self.latin_guides)
-        self.guide_toggle.setEnabled(not cyrillic)
-        self.guide_toggle.setToolTip("Разлиновка для кириллицы пока не поддерживается" if cyrillic else "")
+            self.guide_toggle.setChecked(self.guide_preferences[index])
         self.canvas.guides = WRITING_GUIDES if self.guide_toggle.isChecked() else None
         self.canvas.update()
         previous = self.group.currentText()
@@ -279,6 +275,7 @@ class MainWindow(QWidget):
         self.change_model(self.model.currentIndex())
 
     def toggle_guides(self, enabled: bool) -> None:
+        self.guide_preferences[self.language.currentIndex()] = enabled
         self.canvas.guides = WRITING_GUIDES if enabled else None
         self.canvas.update()
         self.recognition_options_changed()

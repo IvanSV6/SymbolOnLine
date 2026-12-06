@@ -10,9 +10,10 @@ if __package__ in (None, ""):
 
 from PyQt6.QtCore import QLockFile, QPointF, QProcess, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut
-from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel,
                              QLineEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
+from alphabets import CYRILLIC, WRITING_GUIDES
 from training.cyrillic_data import (CUSTOM_DIR, LETTERS, ROOT, UNIQUE_LETTERS, Record, custom_writer_id,
                                     read_records, write_records)
 
@@ -28,6 +29,7 @@ class DrawingCanvas(QWidget):
         super().__init__()
         self.strokes = []
         self.active = False
+        self.guides = None
         self.setMinimumSize(360, 300)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -38,6 +40,10 @@ class DrawingCanvas(QWidget):
         self.active = False
         self.update()
         self.changed.emit()
+
+    def set_guides(self, enabled):
+        self.guides = WRITING_GUIDES if enabled else None
+        self.update()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -74,6 +80,12 @@ class DrawingCanvas(QWidget):
             for y in range(8, self.height(), 16):
                 for x in range(8, self.width(), 16):
                     painter.drawPoint(x, y)
+            if self.guides is not None:
+                upper, baseline = self.guides
+                painter.setPen(QPen(QColor("#b3c5db"), 1, Qt.PenStyle.DashLine))
+                painter.drawLine(QPointF(0, upper), QPointF(self.width(), upper))
+                painter.setPen(QPen(QColor("#91a9c5"), 1))
+                painter.drawLine(QPointF(0, baseline), QPointF(self.width(), baseline))
             pen = QPen(QColor("#17233c"), 4, Qt.PenStyle.SolidLine,
                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
@@ -105,6 +117,8 @@ class Collector(QWidget):
         self.mode = QComboBox()
         self.mode.addItem("Только уникальные кириллические (48)", UNIQUE_LETTERS)
         self.mode.addItem("Все 66 букв", LETTERS)
+        self.mode.addItem("Все 92 символа", CYRILLIC)
+        self.guide_toggle = QCheckBox("С разлиновкой")
         self.role = QComboBox()
         self.role.addItems(["train", "test"])
         self.repeats = QSpinBox()
@@ -115,15 +129,17 @@ class Collector(QWidget):
 
         form = QFormLayout()
         form.addRow("Автор", self.author)
-        form.addRow("Буквы", self.mode)
+        form.addRow("Символы", self.mode)
         form.addRow("Выборка", self.role)
         form.addRow("Образцов на букву", self.repeats)
+        form.addRow(self.guide_toggle)
         form.addRow(self.start)
 
         self.prompt = QLabel("Укажите автора и начните запись")
         self.prompt.setStyleSheet("font-size: 24px; font-weight: 600; color: #17233c")
         self.canvas = DrawingCanvas()
         self.canvas.changed.connect(self.update_buttons)
+        self.guide_toggle.toggled.connect(self.canvas.set_guides)
         self.save = QPushButton("Сохранить")
         self.clear = QPushButton("Очистить")
         self.undo = QPushButton("Отменить запись")
@@ -198,12 +214,13 @@ class Collector(QWidget):
 
     def update_buttons(self):
         recording = self.lock is not None
-        for widget in (self.author, self.mode, self.role, self.repeats):
+        for widget in (self.author, self.mode, self.role, self.repeats, self.guide_toggle):
             widget.setEnabled(not recording)
         self.start.setText("Завершить сеанс" if recording else "Начать / продолжить")
         self.canvas.setEnabled(recording and self.target is not None)
         ready = recording and self.target is not None and not self.canvas.active
-        self.save.setEnabled(ready and any(len(stroke) > 1 for stroke in self.canvas.strokes))
+        self.save.setEnabled(ready and bool(self.canvas.strokes) and
+                             (self.target == "." or any(len(s) > 1 for s in self.canvas.strokes)))
         self.clear.setEnabled(recording and bool(self.canvas.strokes))
         self.undo.setEnabled(recording and bool(self.rows) and not self.canvas.strokes)
         self.preview.setEnabled(recording and bool(self.rows)
@@ -212,7 +229,8 @@ class Collector(QWidget):
             shortcut.setEnabled(recording)
 
     def advance(self):
-        counts = Counter(row.label for row in self.rows)
+        counts = Counter(row.label for row in self.rows
+                         if (row.guides is not None) == self.guide_toggle.isChecked())
         labels, goal = self.mode.currentData(), self.repeats.value()
         self.target = next((label for label in labels if counts[label] < goal), None)
         done = sum(min(counts[label], goal) for label in labels)
@@ -227,7 +245,7 @@ class Collector(QWidget):
         if not self.save.isEnabled():
             return
         strokes = [[(round(x, 2), round(y, 2)) for x, y in stroke] for stroke in self.canvas.strokes]
-        row = Record(self.target, strokes, self.writer_id, "custom", self.split)
+        row = Record(self.target, strokes, self.writer_id, "custom", self.split, guides=self.canvas.guides)
         if self.commit(self.rows + [row]):
             self.canvas.clear()
             self.advance()

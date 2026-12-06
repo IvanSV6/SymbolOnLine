@@ -10,7 +10,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF
 
-from alphabets import CYRILLIC, CYRILLIC_LETTERS, PUNCTUATION
+from alphabets import CYRILLIC, CYRILLIC_LETTERS, PUNCTUATION, WRITING_GUIDES
 
 type Point = tuple[float, float]
 type Strokes = Sequence[Sequence[Point]]
@@ -18,7 +18,7 @@ type Strokes = Sequence[Sequence[Point]]
 MODELS_DIR = Path(__file__).with_name("models")
 MODEL = MODELS_DIR / "symbols.npz"
 GUIDE_MODEL = MODELS_DIR / "guides.npz"
-WRITING_GUIDES = (120.0, 203.2)
+CYRILLIC_GUIDE_MODEL = MODELS_DIR / "cyrillic_guides.npz"
 SYMBOL_MIN_SPAN = 60
 SMALL_DIGIT_WEIGHT = 0.75
 K_STEM_OVERHANG_THRESHOLD = 0.04
@@ -48,7 +48,7 @@ def rank_answers(probabilities, alphabet=None, *, guides=None):
         alphabet = CYRILLIC if any(c in probabilities for c in CYRILLIC_LETTERS) else SYMBOLS
     scores = probabilities
     aliases = {}
-    if alphabet in (CYRILLIC, CYRILLIC_LETTERS) or (alphabet == SYMBOLS and guides is None):
+    if guides is None and alphabet in (SYMBOLS, CYRILLIC, CYRILLIC_LETTERS):
         pairs = CASE_PAIRS if alphabet == SYMBOLS else CYRILLIC_PAIRS
         scores = fold_case_probabilities(probabilities, pairs)
         aliases = dict(pairs)
@@ -202,8 +202,12 @@ class Recognizer:
 
     @cached_property
     def guide_weights(self):
-        with np.load(GUIDE_MODEL, allow_pickle=False) as archive:
-            return dict(archive)
+        path = CYRILLIC_GUIDE_MODEL if self.alphabet == CYRILLIC else GUIDE_MODEL
+        with np.load(path, allow_pickle=False) as archive:
+            weights = dict(archive)
+        if self.alphabet == CYRILLIC and not np.array_equal(weights["labels"], self.weights["labels"]):
+            raise ValueError("Метки кириллической разлиновки не совпадают с моделью изображения")
+        return weights
 
     @staticmethod
     def _features(image: np.ndarray, weights) -> np.ndarray:
@@ -241,16 +245,15 @@ class Recognizer:
         labels = self.weights["labels"]
         if alphabet is None:
             alphabet = self.alphabet
-        if self.alphabet == CYRILLIC:
-            guides = None
-        if alphabet == digits:
+        cyrillic_guided = self.alphabet == CYRILLIC and guides is not None
+        if alphabet == digits and not cyrillic_guided:
             return self._probabilities(self._scores(rasterize(strokes), self.weights), labels, digits)
         if alphabet in (self.alphabet, PUNCTUATION):
             click = self._click_probabilities(strokes, alphabet)
             if click is not None:
                 return click
         geometry = guide_features(strokes, guides) if guides is not None else None
-        image = rasterize(strokes, min_span=SYMBOL_MIN_SPAN)
+        image = rasterize(strokes, min_span=0 if alphabet == digits else SYMBOL_MIN_SPAN)
         scores = self._scores(image, self.weights)
         shape_scores = scores
         if geometry is not None:
@@ -260,7 +263,7 @@ class Recognizer:
                 hidden = np.maximum(w["hidden.weight"] @ geometry + w["hidden.bias"], 0)
                 scores = scores + w["strength"] * (w["output.weight"] @ hidden + w["output.bias"])
         probabilities = self._probabilities(scores, labels, alphabet)
-        if alphabet == self.alphabet:
+        if alphabet == self.alphabet and not cyrillic_guided:
             self._use_digit_scores(probabilities, strokes, image, shape_scores)
         return probabilities
 

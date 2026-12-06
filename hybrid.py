@@ -19,13 +19,16 @@ def combine(image, trajectory, trajectory_weight):
 
 class HybridRecognizer:
     def __init__(self, image, trajectory, *, free_weight=None,
-                 guided_weight=GUIDED_TRAJECTORY_WEIGHT, protect_small_digits=True):
+                 guided_weight=None, protect_small_digits=True):
         self.image = image
         self.alphabet = image.alphabet
         self.trajectory = trajectory
         if free_weight is None:
             free_weight = CYRILLIC_TRAJECTORY_WEIGHT if self.alphabet == CYRILLIC else FREE_TRAJECTORY_WEIGHT
         self.free_weight = free_weight
+        if guided_weight is None:
+            guided_weight = (float(trajectory.weights.get("guided_weight", GUIDED_TRAJECTORY_WEIGHT))
+                             if self.alphabet == CYRILLIC else GUIDED_TRAJECTORY_WEIGHT)
         self.guided_weight = guided_weight
         self.protect_small_digits = protect_small_digits
 
@@ -50,11 +53,12 @@ class HybridRecognizer:
     def predict_probabilities(self, strokes, alphabet=None, *, guides=None):
         if alphabet is None:
             alphabet = self.alphabet
-        if self.alphabet == CYRILLIC:
-            guides = None
         image = self.image.predict_probabilities(strokes, alphabet, guides=guides)
         weight = self.free_weight if guides is None else self.guided_weight
-        if alphabet == self.alphabet or (self.alphabet == CYRILLIC and alphabet == digits):
+        digit_protection = alphabet == self.alphabet
+        if self.alphabet == CYRILLIC:
+            digit_protection = guides is None and alphabet in (self.alphabet, digits)
+        if digit_protection:
             weight = self._small_digit_weight(strokes, image, weight)
         if not weight:
             return image

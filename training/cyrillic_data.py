@@ -42,6 +42,14 @@ class Record:
     source: str
     split: str
     style: str | None = None
+    guides: tuple[float, float] | None = None
+
+    def __post_init__(self):
+        if self.guides is not None:
+            upper, baseline = self.guides
+            if not all(map(isfinite, self.guides)) or not isfinite(baseline - upper) or upper >= baseline:
+                raise ValueError("Некорректное положение направляющих")
+            object.__setattr__(self, "guides", (upper, baseline))
 
 
 def custom_writer_id(name: str) -> str:
@@ -81,6 +89,8 @@ def write_records(path: Path, rows: Iterable[Record]) -> None:
                 data = asdict(row)
                 if row.style is None:
                     del data["style"]
+                if row.guides is None:
+                    del data["guides"]
                 target.write(json.dumps(data, ensure_ascii=False, separators=(",", ":"),
                                         allow_nan=False) + "\n")
         temporary.replace(path)
@@ -319,6 +329,16 @@ def tracked_records(path: Path, *, rejected=None) -> Iterable[Record]:
                     rejected[defect] += 1
 
 
+def validate_partitions(rows):
+    writers = {}
+    for row in rows:
+        if (len(row.label) != 1 or row.label not in CLASSES or row.split not in SPLITS
+                or not row.writer_id or not _usable(row.label, row.strokes)):
+            raise ValueError(f"Некорректная запись: {row.writer_id}, {row.label!r}")
+        if writers.setdefault(row.writer_id, row.split) != row.split:
+            raise ValueError(f"Автор {row.writer_id} встречается в нескольких выборках")
+
+
 def build_dataset(*, seed=42, repeats=2, uji=None, pendigits=None, tracked=None,
                   custom=None, tracked_rejected=None):
     if set(GLYPHS) != set(CLASSES):
@@ -331,14 +351,7 @@ def build_dataset(*, seed=42, repeats=2, uji=None, pendigits=None, tracked=None,
         rows.extend(tracked_records(tracked, rejected=tracked_rejected))
     if custom:
         rows.extend(row for path in sorted(custom.glob("*.jsonl")) for row in read_records(path))
-
-    writers = {}
-    for row in rows:
-        if (len(row.label) != 1 or row.label not in CLASSES or row.split not in SPLITS
-                or not row.writer_id or not _usable(row.label, row.strokes)):
-            raise ValueError(f"Некорректная запись: {row.writer_id}, {row.label!r}")
-        if writers.setdefault(row.writer_id, row.split) != row.split:
-            raise ValueError(f"Автор {row.writer_id} встречается в нескольких выборках")
+    validate_partitions(rows)
     return rows
 
 

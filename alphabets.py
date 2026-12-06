@@ -5,3 +5,4 @@ PUNCTUATION = """.,;:?!'"()%-@$<>"""
 UPPERCASE = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
 CYRILLIC_LETTERS = UPPERCASE + UPPERCASE.lower()
 CYRILLIC = CYRILLIC_LETTERS + digits + PUNCTUATION
+WRITING_GUIDES = (120.0, 203.2)

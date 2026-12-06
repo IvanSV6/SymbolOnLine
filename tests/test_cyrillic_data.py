@@ -1,8 +1,15 @@
+import os
+import subprocess
+import sys
 import unittest
+from dataclasses import replace
+from importlib.util import find_spec
 
 import numpy as np
 
-from training.cyrillic_data import _tracked_defect, synthetic_records
+from recognizer import WRITING_GUIDES, guide_features
+from training.cyrillic_data import ROOT, _tracked_defect, synthetic_records, validate_partitions
+from training.cyrillic_guides import place_on_guides
 
 
 class CyrillicDataTests(unittest.TestCase):
@@ -71,6 +78,75 @@ class CyrillicDataTests(unittest.TestCase):
         self.assertEqual(_tracked_defect("П", flat_pi), "сплющенный силуэт")
         fragments = [[(x, 45)] for x in range(6)]
         self.assertEqual(_tracked_defect("Е", [body, *fragments]), "избыток микроштрихов")
+
+
+    def test_typographic_placement_and_partition_ownership(self):
+        rows = {row.label: row for row in synthetic_records(repeats=1)
+                if row.writer_id == "synthetic:cursive:00"}
+        placed = {label: place_on_guides(rows[label]) for label in "ОоЁЙДЦЩбвёдруфцщз',-"}
+        features = {label: guide_features(row.strokes, row.guides) for label, row in placed.items()}
+        self.assertGreater(features["О"][0], features["о"][0])
+        for label in "ЁЙбвё":
+            self.assertGreater(features[label][0], features["о"][0])
+        for label in "ДЦЩдруфцщз,":
+            self.assertGreater(features[label][1], 0)
+        self.assertLess(features["'"][1], features["-"][1])
+        self.assertEqual(placed["о"].guides, WRITING_GUIDES)
+        self.assertIsNone(rows["о"].guides)
+        with self.assertRaisesRegex(ValueError, "встречается в нескольких выборках"):
+            validate_partitions([rows["о"], replace(rows["О"], split="test")])
+
+    @unittest.skipUnless(find_spec("PyQt6"), "Сборщику требуется PyQt6")
+    def test_collector_saves_guide_coordinates_and_resumes_per_mode(self):
+        # Give PyQt6 its own process because the other tests create a PySide6 application.
+        script = """
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication
+from alphabets import WRITING_GUIDES
+from training.collect_cyrillic import Collector
+from training.cyrillic_data import read_records
+
+app = QApplication([])
+with TemporaryDirectory() as directory:
+    window = Collector(Path(directory))
+    window.show()
+    window.author.setText('Тест')
+    window.repeats.setValue(1)
+    window.role.setCurrentText('test')
+    window.toggle_session()
+    first = window.target
+    left = Qt.MouseButton.LeftButton
+    def draw_and_save():
+        QTest.mousePress(window.canvas, left, pos=QPoint(100, 125))
+        QTest.mouseMove(window.canvas, QPoint(130, 170))
+        QTest.mouseRelease(window.canvas, left, pos=QPoint(150, 203))
+        assert window.save.isEnabled()
+        window.save_sample()
+        assert not window.canvas.strokes
+    draw_and_save()
+    window.toggle_session()
+    window.guide_toggle.setChecked(True)
+    assert window.canvas.guides == WRITING_GUIDES
+    window.toggle_session()
+    assert not window.guide_toggle.isEnabled()
+    assert window.target == first
+    draw_and_save()
+    free, guided = list(read_records(window.path))
+    assert free.label == guided.label == first
+    assert free.guides is None
+    assert guided.guides == WRITING_GUIDES
+    assert guided.split == 'test'
+    assert json.loads(window.path.read_text(encoding='utf-8').splitlines()[1])['guides'] == list(WRITING_GUIDES)
+    window.close()
+"""
+        result = subprocess.run([sys.executable, "-X", "utf8", "-c", script], cwd=ROOT, timeout=30,
+                                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"}, capture_output=True,
+                                encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

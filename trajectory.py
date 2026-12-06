@@ -75,7 +75,7 @@ class TrajectoryRecognizer:
         scores = self.scores(features)
         if len(features) == 1 and alphabet in (self.alphabet, PUNCTUATION):
             return {label: float(label == ".") for label in alphabet}
-        if guides is not None and self.alphabet != CYRILLIC:
+        if guides is not None and (self.alphabet != CYRILLIC or "guide.0.weight" in w):
             geometry = guide_features(strokes, guides)
             hidden = np.maximum(0, w["guide.0.weight"] @ geometry + w["guide.0.bias"])
             scores += w["strength"] * (w["guide.2.weight"] @ hidden + w["guide.2.bias"])
