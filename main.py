@@ -309,8 +309,8 @@ class MainWindow(QWidget):
             self.status.setText(str(error))
             return
         self.status.clear()
-        ranked = [("/".join(labels), probability)
-                  for labels, probability in rank_answers(probabilities, alphabet, guides=guides)]
+        ranked = [("/".join(labels), probability) for labels, probability in
+                  rank_answers(probabilities, alphabet, guides=guides, strokes=self.canvas.strokes)]
         self.result.setText(ranked[0][0])
         for symbol, value in self.probability_rows.values():
             symbol.hide()

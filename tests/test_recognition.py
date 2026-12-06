@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication, QPushButton
 
 from hybrid import HybridRecognizer
 from main import MainWindow
-from recognizer import (GROUPS, SYMBOLS, WRITING_GUIDES, Recognizer,
+from recognizer import (CYRILLIC, CYRILLIC_GROUPS, GROUPS, LATIN_GROUPS, SYMBOLS, WRITING_GUIDES, Recognizer,
                         answer_probabilities, guide_features, rank_answers, rasterize)
 from samples import DEMO
 from trajectory import TrajectoryRecognizer
@@ -137,7 +137,8 @@ class RecognitionTests(unittest.TestCase):
                     drawing = [[(scale * x, scale * y) for x, y in path] for path in strokes]
                     with self.subTest(scale=scale, label=label, variant=variant):
                         probabilities = answer_probabilities(hybrid, drawing)
-                        self.assertEqual(rank_answers(probabilities)[0][0], (label,))
+                        self.assertEqual(probabilities, hybrid.predict_probabilities(drawing))
+                        self.assertEqual(rank_answers(probabilities, strokes=drawing)[0][0], (label,))
                         self.assertAlmostEqual(sum(probabilities.values()), 1)
 
     def test_hybrid_short_punctuation_in_all_symbols(self):
@@ -225,16 +226,72 @@ class RecognitionTests(unittest.TestCase):
         self.assertAlmostEqual(sum(value for _, value in ranked), 1)
 
     def test_k_case_uses_the_height_of_the_upper_arm(self):
-        for expected, arm_top, scores in (
-                ("K", 2, {"K": 0.10, "k": 0.89, "h": 0.01}),
-                ("k", 45, {"K": 0.66, "k": 0.33, "h": 0.01})):
-            with self.subTest(expected=expected):
-                strokes = [[(0, 0), (0, 100)], [(0, 54), (40, arm_top)], [(0, 54), (45, 93)]]
-                with patch.object(self.model, "predict_probabilities", return_value=scores.copy()):
-                    probabilities = answer_probabilities(self.model, strokes)
-                self.assertEqual(rank_answers(probabilities)[0][0], (expected,))
-                self.assertEqual(probabilities["h"], scores["h"])
-                self.assertAlmostEqual(sum(probabilities.values()), 1)
+        hybrid = HybridRecognizer(self.model, TrajectoryRecognizer())
+        scores = {"K": 0.45, "k": 0.54, "h": 0.01}
+        for model in (self.model, hybrid):
+            for expected, arm_top in (("K", 2), ("k", 45)):
+                with self.subTest(model=type(model).__name__, expected=expected):
+                    strokes = [[(0, 0), (0, 100)], [(0, 54), (40, arm_top)], [(0, 54), (45, 93)]]
+                    with patch.object(model, "predict_probabilities", return_value=scores.copy()):
+                        probabilities = answer_probabilities(model, strokes)
+                    self.assertEqual(rank_answers(probabilities, strokes=strokes)[0][0], (expected,))
+                    self.assertEqual(probabilities["h"], scores["h"])
+                    self.assertAlmostEqual(probabilities["K"] + probabilities["k"], scores["K"] + scores["k"])
+
+    def test_k_case_has_no_jump_at_the_old_overhang_threshold(self):
+        hybrid = HybridRecognizer(self.model, TrajectoryRecognizer())
+        scores = {"K": 0.45, "k": 0.54, "h": 0.01}
+        for model in (self.model, hybrid):
+            with self.subTest(model=type(model).__name__):
+                corrected = []
+                for shift in range(4):
+                    strokes = [[(0, 0), (0, 100)], [(0, 54), (40, 4 + shift)], [(0, 54), (45, 93)]]
+                    with patch.object(model, "predict_probabilities", return_value=scores.copy()):
+                        corrected.append(answer_probabilities(model, strokes)["k"])
+                self.assertLess(max(abs(p - corrected[0]) for p in corrected), 0.015)
+
+    def test_hybrid_displays_k_pair_only_for_a_winning_printed_shape(self):
+        hybrid = HybridRecognizer(self.model, TrajectoryRecognizer())
+        stem = [(80, 100), (80, 200)]
+        printed = [stem, [(80, 154), (175, 100)], [(80, 154), (175, 200)]]
+        for alphabet in (SYMBOLS, LATIN_GROUPS["Буквы"]):
+            for guides, expected in ((None, ("K", "k")), (WRITING_GUIDES, ("K",))):
+                scores = answer_probabilities(hybrid, printed, alphabet, guides=guides)
+                shown, probability = rank_answers(scores, alphabet, guides=guides, strokes=printed)[0]
+                self.assertEqual(shown, expected)
+                self.assertAlmostEqual(probability, sum(scores[label] for label in shown))
+        scores = {"K": 0.32, "k": 0.28, "h": 0.40}
+        self.assertEqual(rank_answers(scores, strokes=printed)[0][0], ("h",))
+        ascender = [(80, 85), (80, 200)]
+        for strokes in (
+                [ascender, [(80, 154), (125, 145)], [(80, 154), (130, 193)]],
+                [ascender, [(80, 154), (125, 130), (143, 137), (141, 150), (119, 157), (80, 154), (145, 197)]],
+                [ascender, [(146, 133), (80, 154), (135, 191), (146, 200), (157, 186), (163, 180)]]):
+            with self.subTest(strokes=strokes):
+                scores = answer_probabilities(hybrid, strokes)
+                self.assertEqual(rank_answers(scores, strokes=strokes)[0][0], ("k",))
+        hooked = [stem, [(146, 100), (80, 154), (135, 191), (146, 200), (157, 186), (163, 180)]]
+        self.assertEqual(rank_answers({"K": 0.25, "k": 0.75}, strokes=hooked)[0][0], ("k",))
+
+        window = MainWindow()
+        self.addCleanup(window.close)
+        window.model.setCurrentText("Гибридная")
+        window.canvas.strokes = printed
+        window.recognize()
+        self.assertEqual(window.result.text(), "K/k")
+        window.guide_toggle.click()
+        self.assertEqual(window.result.text(), "K")
+
+    def test_cyrillic_k_and_o_pairs_keep_their_free_writing_scores(self):
+        strokes = [[(0, 0), (0, 100)], [(0, 54), (40, 45)], [(0, 54), (45, 93)]]
+        for alphabet in (CYRILLIC, CYRILLIC_GROUPS["Буквы"]):
+            for upper, lower in ("Кк", "Оо"):
+                with self.subTest(alphabet=alphabet, pair=upper + lower):
+                    other = "0" if alphabet == CYRILLIC else "А"
+                    scores = {upper: 0.26, lower: 0.26, other: 0.48}
+                    self.assertEqual(rank_answers(scores, alphabet, strokes=strokes)[0], ((upper, lower), 0.52))
+                    self.assertEqual(rank_answers(scores, alphabet, guides=WRITING_GUIDES, strokes=strokes)[0][0],
+                                     (other,))
 
     def test_window_recalculates_double_answer_when_guides_or_group_change(self):
         window = MainWindow()

@@ -93,7 +93,7 @@ def benchmark(samples, *, symbols_model=SYMBOLS_MODEL,
                                   (max(raw, key=raw.get),))
                     probabilities = answer_probabilities(model, strokes, guides=guides)
                     result.record((source, name, source_mode, "Как в окне"), truth,
-                                  rank_answers(probabilities, guides=guides)[0][0])
+                                  rank_answers(probabilities, guides=guides, strokes=strokes)[0][0])
                     group_name, group = RESTRICTED[truth]
                     restricted = answer_probabilities(model, strokes, group, guides=guides)
                     result.record((source, name, source_mode, group_name), truth,

@@ -23,9 +23,10 @@ SYMBOL_MIN_SPAN = 60
 SMALL_DIGIT_WEIGHT = 0.75
 K_STEM_OVERHANG_THRESHOLD = 0.04
 SYMBOLS = digits + ascii_uppercase + ascii_lowercase + PUNCTUATION
+LATIN_LETTERS = ascii_uppercase + ascii_lowercase
 GROUPS = {"Все символы": SYMBOLS, "Цифры": digits, "A–Z": ascii_uppercase,
           "a–z": ascii_lowercase, "Знаки": PUNCTUATION}
-LATIN_GROUPS = {**GROUPS, "Буквы": ascii_uppercase + ascii_lowercase}
+LATIN_GROUPS = {**GROUPS, "Буквы": LATIN_LETTERS}
 CASE_PAIRS = ("Zz", "Ss", "Cc", "Oo", "Vv", "Ww", "Xx")
 CYRILLIC_PAIRS = tuple(c + c.lower() for c in "ОСКПШЩМНЖХИЛЦЭЮЯЪЫЬЙФЧ")
 CYRILLIC_GROUPS = {"Все символы": CYRILLIC, "Буквы": CYRILLIC_LETTERS,
@@ -42,7 +43,7 @@ def fold_case_probabilities(probabilities, pairs=CASE_PAIRS):
     return scores
 
 
-def rank_answers(probabilities, alphabet=None, *, guides=None):
+def rank_answers(probabilities, alphabet=None, *, guides=None, strokes=None):
     """Rank classes after folding the free-writing pairs into their uppercase labels."""
     if alphabet is None:
         alphabet = CYRILLIC if any(c in probabilities for c in CYRILLIC_LETTERS) else SYMBOLS
@@ -52,6 +53,12 @@ def rank_answers(probabilities, alphabet=None, *, guides=None):
         pairs = CASE_PAIRS if alphabet == SYMBOLS else CYRILLIC_PAIRS
         scores = fold_case_probabilities(probabilities, pairs)
         aliases = dict(pairs)
+    if (guides is None and alphabet in (SYMBOLS, LATIN_LETTERS) and strokes is not None
+            and scores.get("K", 0) > 0 and scores.get("k", 0) > 0
+            and max(scores, key=scores.get) in ("K", "k")
+            and _is_printed_k(strokes)):
+        scores = fold_case_probabilities(scores, ("Kk",))
+        aliases["K"] = "k"
     ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
     return [((label, aliases[label]) if label in aliases else (label,), value)
             for label, value in ranked]
@@ -66,15 +73,15 @@ def free_case_scores(features, weights):
 def answer_probabilities(model, strokes, alphabet=None, *, guides=None):
     if alphabet is None:
         alphabet = model.alphabet
-    if alphabet == SYMBOLS and guides is None:
-        if model.has_free_head:
-            probabilities = model.free_probabilities(strokes)
-        else:
-            probabilities = model.predict_probabilities(strokes, alphabet, guides=None)
-        if isinstance(model, Recognizer):
-            _adjust_k_case(probabilities, strokes)
-        return probabilities
-    return model.predict_probabilities(strokes, alphabet, guides=guides)
+    if alphabet == SYMBOLS and guides is None and model.has_free_head:
+        probabilities = model.free_probabilities(strokes)
+    else:
+        probabilities = model.predict_probabilities(strokes, alphabet, guides=guides)
+    if guides is None and alphabet in (SYMBOLS, LATIN_LETTERS):
+        coefficients = getattr(model, "k_case_coefficients", None)
+        if coefficients is not None:
+            _adjust_k_case(probabilities, strokes, coefficients, alphabet)
+    return probabilities
 
 
 def k_stem_geometry(strokes: Strokes) -> tuple[float, float, float] | None:
@@ -91,36 +98,102 @@ def k_stem_geometry(strokes: Strokes) -> tuple[float, float, float] | None:
     return width / height, np.ptp(left) / height, (right.min() - left.min()) / height
 
 
-def _adjust_k_case(probabilities, strokes):
+def _adjust_k_case(probabilities, strokes, coefficients, alphabet):
     upper, lower = probabilities.get("K", 0), probabilities.get("k", 0)
     if not upper or not lower:
         return
     mass = upper + lower
-    ranked = fold_case_probabilities(probabilities)
+    scores = fold_case_probabilities(probabilities) if alphabet == SYMBOLS else probabilities
     # Even a tie within the pair must outrank every other displayed answer.
-    if any(value >= mass / 2 for label, value in ranked.items() if label not in ("K", "k")):
+    if any(value >= mass / 2 for label, value in scores.items() if label not in ("K", "k")):
         return
 
-    geometry = k_stem_geometry(strokes)
+    geometry = _smooth_k_geometry(strokes)
     if geometry is None:
         return
-    aspect, stem, overhang = geometry
-    if aspect > 0.75:
-        return
-    if stem >= 0.85 and overhang <= K_STEM_OVERHANG_THRESHOLD:
-        # A full-height stem with an upper arm at its top favors uppercase K.
-        correction = -2.5
-    else:
-        # Start with the UJI trn correction and emphasize a clear ascender.
-        shape = (0.3226 - 0.4152 * (aspect - 0.72) / 0.20
-                 - 0.2017 * (stem - 0.94) / 0.10
-                 + 0.2038 * (overhang - 0.20) / 0.20)
-        correction = min(1.5, max(0, 0.75 * shape) + 2 * max(0, overhang - 0.22))
+    correction = np.clip(np.dot(coefficients, (*geometry, 1)), -2.5, 1.5)
+    if correction < 0:
+        # Fade out the uppercase preference as the ascender becomes pronounced.
+        correction *= np.clip((0.22 - geometry[2]) / 0.10, 0, 1)
     if not correction:
         return
     relative_lower = lower * np.exp(correction)
-    probabilities["k"] = mass * relative_lower / (upper + relative_lower)
+    probabilities["k"] = float(mass * (relative_lower / (upper + relative_lower)))
     probabilities["K"] = mass - probabilities["k"]
+
+
+def _smooth_k_geometry(strokes):
+    points = np.array([point for stroke in strokes for point in stroke], dtype=float)
+    if not points.size:
+        return None
+    width, height = np.ptp(points, axis=0)
+    if not width or not height:
+        return None
+    x, y = ((points - points.min(axis=0)) / (width, height)).T
+    left = 1 / (1 + np.exp((x - 0.30) / 0.055))
+    right = 1 / (1 + np.exp((0.60 - x) / 0.055))
+
+    def soft_extreme(weights, scale):
+        return np.log(np.dot(weights, np.exp(scale * y)) / weights.sum()) / scale
+
+    top = soft_extreme(left, -10)
+    return width / height, soft_extreme(left, 10) - top, soft_extreme(right, -10) - top
+
+
+def _is_printed_k(strokes):
+    geometry = k_stem_geometry(strokes)
+    if geometry is None or geometry[2] >= 0.22:
+        return False
+    paths = [np.asarray(stroke, dtype=float) for stroke in strokes if len(stroke)]
+    points = np.concatenate(paths)
+    origin, span = points.min(axis=0), np.ptp(points, axis=0)
+    regular_paths = []
+    junctions = []
+    tail = 0.0
+    for path in paths:
+        path = (path - origin) / span
+        lengths = np.r_[0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
+        if lengths[-1] > 0:
+            distances, indices = np.unique(lengths, return_index=True)
+            positions = np.linspace(0, lengths[-1], min(256, max(3, int(lengths[-1] * 48))))
+            path = np.column_stack([np.interp(positions, distances, axis[indices]) for axis in path.T])
+        if _has_self_crossing(path):
+            return False
+        regular_paths.append(path)
+        start, end = path[:-1], path[1:]
+        crosses = (start[:, 0] < 0.38) != (end[:, 0] < 0.38)
+        start, end = start[crosses], end[crosses]
+        junctions.extend(start[:, 1] + (end[:, 1] - start[:, 1]) *
+                         (0.38 - start[:, 0]) / (end[:, 0] - start[:, 0]))
+        leg = path[(path[:, 0] > 0.45) & (path[:, 1] > 0.51)]
+        for tip_x, tip_y in path[[0, -1]]:
+            if tip_x > 0.48 and tip_y > 0.58 and len(leg) > 2:
+                tail = max(tail, leg[:, 1].max() - tip_y, 0.65 * (leg[:, 0].max() - tip_x))
+    if tail >= 0.08:
+        return False
+    x, y = np.concatenate(regular_paths).T
+    overhang = np.quantile(y[x >= 0.60], 0.10) - np.quantile(y[x <= 0.30], 0.10)
+    junction = np.median(junctions) if junctions else 0.5
+    # Print-likeness log odds calibrated on the UJI training writers.
+    features = (*geometry, overhang, junction, len(paths), tail)
+    log_odds = np.dot(features, (2.37697013, 3.26287058, -1.90234223, -2.43882334,
+                                 -1.79687238, 0.51109179, 2.69526681)) - 4.17434376
+    return log_odds >= np.log(0.85 / 0.15)
+
+
+def _has_self_crossing(path):
+    first, second = np.triu_indices(len(path) - 1, 7)
+    segments = np.diff(path, axis=0)
+    a, b = segments[first], segments[second]
+    delta = path[second] - path[first]
+
+    def cross(u, v):
+        return u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+
+    denominator = cross(a, b)
+    denominator[np.abs(denominator) < 1e-10] = np.nan
+    t, u = cross(delta, b) / denominator, cross(delta, a) / denominator
+    return np.any((0 < t) & (t < 1) & (0 < u) & (u < 1))
 
 
 def draw_stroke(painter: QPainter, stroke: Sequence[Point] | np.ndarray) -> None:
@@ -191,6 +264,9 @@ def guide_features(strokes: Strokes, guides: tuple[float, float]) -> np.ndarray:
 
 
 class Recognizer:
+    # UJI calibration for aspect ratio, soft stem height, soft overhang and bias.
+    k_case_coefficients = (0.03787968, -2.12628674, 0.51830872, 1.01684232)
+
     def __init__(self, path=MODEL) -> None:
         with np.load(path, allow_pickle=False) as archive:
             self.weights = dict(archive)

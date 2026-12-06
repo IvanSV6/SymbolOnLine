@@ -18,6 +18,9 @@ def combine(image, trajectory, trajectory_weight):
 
 
 class HybridRecognizer:
+    # Calibrated on fused scores so only the K/k probability split changes.
+    k_case_coefficients = (-0.01133654, -1.83689807, 0.87935124, 0.89411939)
+
     def __init__(self, image, trajectory, *, free_weight=None,
                  guided_weight=None, protect_small_digits=True):
         self.image = image
