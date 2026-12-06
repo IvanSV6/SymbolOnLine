@@ -1,4 +1,5 @@
 """Combine image and trajectory predictions by weighted geometric averaging."""
+from math import isfinite
 from string import digits
 
 import numpy as np
@@ -10,10 +11,25 @@ CYRILLIC_TRAJECTORY_WEIGHT = 0.5
 GUIDED_TRAJECTORY_WEIGHT = 0.4
 
 
+def validate_weight(weight):
+    if not np.isscalar(weight) or not isinstance(weight, (int, float, np.integer, np.floating)):
+        raise ValueError("Некорректный вес гибридной модели")
+    if not 0 <= weight <= 1:
+        raise ValueError("Вес гибридной модели должен быть от 0 до 1")
+
+
 def combine(image, trajectory, trajectory_weight):
+    validate_weight(trajectory_weight)
+    if image.keys() != trajectory.keys():
+        raise ValueError("Метки вероятностей моделей не совпадают")
+    if any(not isfinite(p) or p < 0 for distribution in (image, trajectory)
+           for p in distribution.values()):
+        raise ValueError("Некорректные вероятности гибридной модели")
     scores = {label: p ** (1 - trajectory_weight) * trajectory[label] ** trajectory_weight
               for label, p in image.items()}
     total = sum(scores.values())
+    if not isfinite(total) or total <= 0:
+        raise ValueError("Некорректная сумма вероятностей гибридной модели")
     return {label: value / total for label, value in scores.items()}
 
 
@@ -26,12 +42,16 @@ class HybridRecognizer:
         self.image = image
         self.alphabet = image.alphabet
         self.trajectory = trajectory
+        if self.alphabet != trajectory.alphabet:
+            raise ValueError(f"{image.path}, {trajectory.path}: метки моделей CNN и GRU не совпадают")
         if free_weight is None:
             free_weight = CYRILLIC_TRAJECTORY_WEIGHT if self.alphabet == CYRILLIC else FREE_TRAJECTORY_WEIGHT
+        validate_weight(free_weight)
         self.free_weight = free_weight
         if guided_weight is None:
             guided_weight = (float(trajectory.weights.get("guided_weight", GUIDED_TRAJECTORY_WEIGHT))
                              if self.alphabet == CYRILLIC else GUIDED_TRAJECTORY_WEIGHT)
+        validate_weight(guided_weight)
         self.guided_weight = guided_weight
         self.protect_small_digits = protect_small_digits
 

@@ -4,18 +4,19 @@ import argparse
 from collections import Counter
 from pathlib import Path
 from string import digits
-from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from hybrid import HybridRecognizer
 from recognizer import (CYRILLIC, CYRILLIC_PAIRS, MODELS_DIR, PUNCTUATION, SYMBOL_MIN_SPAN, Recognizer,
-                        guide_features, rasterize)
+                        guide_features, load_guide_weights, rasterize)
 from training.cyrillic_data import CUSTOM_DIR, DATA_DIR
 from training.cyrillic_guides import (CASE_VARIANTS, PENDIGITS, REAL_UJI, SYNTHETIC, calibrate, guided_records,
                                       load_partitions)
+from training.model_export import CANDIDATES, export_pair
 from trajectory import TrajectoryRecognizer, trajectory_features
 
 SEED = 189
@@ -113,39 +114,38 @@ def select_strengths(base, correction, validation):
     return np.array(selected, dtype=np.float32), strength_vector(selected)
 
 
-def export(model_directory, image, trajectory, branches, strengths, vectors, weight, validation_rows):
+def export(output, image, trajectory, branches, strengths, vectors, weight, validation_rows):
     cnn, gru = [{key: array.detach().numpy().copy() for key, array in branch.state_dict().items()}
                 for branch in branches]
     for branch, vector in zip((cnn, gru), vectors):
         branch["2.weight"] *= vector[:, None]
         branch["2.bias"] *= vector
-    image_path = model_directory / "cyrillic_guides.npz"
-    gru_path = model_directory / "cyrillic_trajectory.npz"
-    with TemporaryDirectory(dir=model_directory) as directory:
-        fitted_image = Path(directory) / image_path.name
-        fitted_gru = Path(directory) / gru_path.name
-        np.savez_compressed(fitted_image, **{"hidden.weight": cnn["0.weight"], "hidden.bias": cnn["0.bias"],
-                                           "output.weight": cnn["2.weight"], "output.bias": cnn["2.bias"]},
-                            strength=np.float32(1), group_strengths=strengths[0],
-                            guide_groups=GUIDE_GROUPS, labels=image.weights["labels"])
-        base = {key: value for key, value in trajectory.weights.items()
-                if not key.startswith("guide.") and
-                key not in ("strength", "group_strengths", "guided_weight", "guide_groups")}
-        np.savez_compressed(fitted_gru, **base, **{f"guide.{key}": value for key, value in gru.items()},
-                            strength=np.float32(1), group_strengths=strengths[1], guide_groups=GUIDE_GROUPS,
-                            guided_weight=np.float64(weight))
+    image_path = output / "cyrillic_guides.npz"
+    gru_path = output / "cyrillic_trajectory.npz"
+    image_weights = {"hidden.weight": cnn["0.weight"], "hidden.bias": cnn["0.bias"],
+                     "output.weight": cnn["2.weight"], "output.bias": cnn["2.bias"],
+                     "strength": np.float32(1), "group_strengths": strengths[0],
+                     "guide_groups": GUIDE_GROUPS, "labels": image.weights["labels"]}
+    base = {key: value for key, value in trajectory.weights.items()
+            if not key.startswith("guide.") and
+            key not in ("strength", "group_strengths", "guided_weight", "guide_groups")}
+    gru_weights = {**base, **{f"guide.{key}": value for key, value in gru.items()},
+                   "strength": np.float32(1), "group_strengths": strengths[1],
+                   "guide_groups": GUIDE_GROUPS, "guided_weight": np.float64(weight)}
+    def validate_export(fitted_gru, fitted_image):
+        load_guide_weights(fitted_image, image.alphabet)
         reloaded = TrajectoryRecognizer(fitted_gru)
+        HybridRecognizer(image, reloaded)
         for key, value in base.items():
             np.testing.assert_array_equal(reloaded.weights[key], value)
         for _, row in validation_rows[::17]:
             features = trajectory_features(row.strokes, float(base["min_span"]), float(base["step"]))
             np.testing.assert_array_equal(reloaded.scores(features), trajectory.scores(features))
-        fitted_gru.replace(gru_path)
-        fitted_image.replace(image_path)
+    export_pair((gru_path, gru_weights), (image_path, image_weights), validate_export)
     print("Свободные оценки GRU побитово совпали на проверенных записях val.", flush=True)
 
 
-def train(data, custom, models, epochs):
+def train(data, custom, models, epochs, *, output=CANDIDATES):
     torch.manual_seed(SEED)
     torch.set_num_threads(2)
     base, mouse = load_partitions(data, custom)
@@ -162,6 +162,9 @@ def train(data, custom, models, epochs):
     print("Validation:", dict(Counter(source for source, _ in valid_rows)), flush=True)
     image = Recognizer(models / "cyrillic_symbols.npz")
     trajectory = TrajectoryRecognizer(models / "cyrillic_trajectory.npz")
+    HybridRecognizer(image, trajectory)
+    if image.alphabet != CYRILLIC:
+        raise ValueError(f"{models}: для обучения разлиновки нужны кириллические модели")
     geometry = np.array([guide_features(row.strokes, row.guides) for _, row in train_rows])
     validation_geometry = torch.from_numpy(np.array([guide_features(row.strokes, row.guides)
                                                      for _, row in valid_rows]))
@@ -196,16 +199,18 @@ def train(data, custom, models, epochs):
         print(f"GRU {weight:.1f} objective={grid[-1]:.5f} {validation.summary(validation.hits(scores))}", flush=True)
     weight = int(np.argmax(grid)) / 10
     print(f"Выбран вес GRU {weight:.1f}", flush=True)
-    export(models, image, trajectory, branches, strengths, vectors, weight, valid_rows)
+    export(output, image, trajectory, branches, strengths, vectors, weight, valid_rows)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--custom", type=Path, default=CUSTOM_DIR)
-    parser.add_argument("--models", type=Path, default=MODELS_DIR)
+    parser.add_argument("--models", type=Path, default=MODELS_DIR, help="Directory with input models")
+    parser.add_argument("--output", type=Path, default=CANDIDATES,
+                        help="Output directory for both NPZ files (default: artifacts/candidates)")
     parser.add_argument("--epochs", type=int, default=50)
     args = parser.parse_args()
     if args.epochs < 1:
         parser.error("--epochs must be positive")
-    train(args.data, args.custom, args.models, args.epochs)
+    train(args.data, args.custom, args.models, args.epochs, output=args.output)

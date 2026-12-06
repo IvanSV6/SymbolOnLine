@@ -10,8 +10,8 @@ from PySide6.QtWidgets import (
 )
 
 from hybrid import HybridRecognizer
-from recognizer import (CYRILLIC_GROUPS, LATIN_GROUPS, MODELS_DIR, MODEL as SYMBOLS_MODEL,
-                        WRITING_GUIDES, Point, Recognizer,
+from recognizer import (CYRILLIC, CYRILLIC_GROUPS, LATIN_GROUPS, MODELS_DIR, MODEL as SYMBOLS_MODEL,
+                        SYMBOLS, WRITING_GUIDES, Point, Recognizer,
                         answer_probabilities, draw_stroke, rank_answers)
 from trajectory import MODEL as TRAJECTORY_MODEL, TrajectoryRecognizer
 
@@ -42,6 +42,7 @@ QPushButton:pressed { background: #d6e2f8; }
 QPushButton#recognize { color: white; background: #264fc9; border-color: #264fc9; }
 QPushButton#recognize:hover { background: #1f43ad; }
 QPushButton#recognize:pressed { background: #1b378c; }
+QPushButton#recognize:disabled { color: #526078; background: #e8eef9; border-color: #c4cfdf; }
 QPushButton:focus, QPushButton#recognize:focus { border-color: #121e39; }
 """
 
@@ -52,7 +53,7 @@ class DrawingCanvas(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.strokes: list[list[Point]] = []
-        self._active = False
+        self.active = False
         self.clear_on_next_stroke = False
         self.guides = None
         self.setMinimumSize(360, 340)
@@ -61,7 +62,6 @@ class DrawingCanvas(QWidget):
 
     def clear(self) -> None:
         self.strokes.clear()
-        self._active = False
         self.clear_on_next_stroke = False
         self.changed.emit()
         self.update()
@@ -73,22 +73,23 @@ class DrawingCanvas(QWidget):
                 self.clear_on_next_stroke = False
             position = event.position()
             self.strokes.append([(position.x(), position.y())])
-            self._active = True
+            self.active = True
             self.changed.emit()
             self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if self._active and event.buttons() & Qt.MouseButton.LeftButton:
+        if self.active and event.buttons() & Qt.MouseButton.LeftButton:
             self._append_point(event.position())
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if self._active and event.button() == Qt.MouseButton.LeftButton:
+        if self.active and event.button() == Qt.MouseButton.LeftButton:
             self._append_point(event.position())
-            self._active = False
+            self.active = False
+            self.changed.emit()
 
     def _append_point(self, position: QPointF) -> None:
         point = (position.x(), position.y())
-        if point != self.strokes[-1][-1]:
+        if self.strokes and point != self.strokes[-1][-1]:
             self.strokes[-1].append(point)
             self.update()
 
@@ -128,10 +129,14 @@ class MainWindow(QWidget):
         self.setWindowTitle("Распознавание символов")
         self.setStyleSheet(WORKSPACE_STYLE)
         self.recognizer = Recognizer(symbols_model)
-        self.latin_recognizer = self.recognizer
-        self.latin_trajectory_model = trajectory_model
+        if self.recognizer.alphabet != SYMBOLS:
+            raise ValueError(f"{symbols_model}: для режима «Латиница» нужна модель латиницы")
+        self.image_models = {0: self.recognizer}
+        self.trajectory_paths = (trajectory_model, MODELS_DIR / "cyrillic_trajectory.npz")
+        self.trajectory_models = {}
+        self.language_index = 0
         self.guide_preferences = [False, False]
-        self.trajectory_model = trajectory_model
+        self.group_preferences = [None, None]
         self.trajectory_recognizer = None
         self.hybrid_recognizer = None
         layout = QVBoxLayout(self)
@@ -175,10 +180,10 @@ class MainWindow(QWidget):
         drawing.addWidget(self.canvas, 1)
 
         actions = QHBoxLayout()
-        recognize = QPushButton("Распознать")
-        recognize.setObjectName("recognize")
+        self.recognize_button = QPushButton("Распознать")
+        self.recognize_button.setObjectName("recognize")
         clear = QPushButton("Очистить")
-        actions.addWidget(recognize)
+        actions.addWidget(self.recognize_button)
         actions.addWidget(clear)
         actions.addStretch()
         drawing.addLayout(actions)
@@ -231,7 +236,7 @@ class MainWindow(QWidget):
         sidebar.addWidget(self.status)
         sidebar.addStretch()
 
-        recognize.clicked.connect(self.recognize)
+        self.recognize_button.clicked.connect(self.recognize)
         clear.clicked.connect(self.canvas.clear)
         self.canvas.changed.connect(self.reset_result)
         self.group.currentIndexChanged.connect(self.recognition_options_changed)
@@ -243,35 +248,41 @@ class MainWindow(QWidget):
         self.resize(800, 535)
 
     def reset_result(self) -> None:
+        self.recognize_button.setEnabled(not self.canvas.active)
         self.result.setText("—")
         self.probability_panel.hide()
         self.status.clear()
 
     def change_language(self, index: int) -> None:
-        cyrillic = index == 1
-        try:
-            image = Recognizer(MODELS_DIR / "cyrillic_symbols.npz") if cyrillic else self.latin_recognizer
-        except (OSError, ValueError) as error:
-            with QSignalBlocker(self.language):
-                self.language.setCurrentIndex(0)
-            self.status.setText(f"Не удалось загрузить модель кириллицы. {error}")
-            return
-        self.recognizer = image
-        self.trajectory_model = MODELS_DIR / "cyrillic_trajectory.npz" if cyrillic else self.latin_trajectory_model
-        self.trajectory_recognizer = self.hybrid_recognizer = None
+        if index not in self.image_models:
+            path = MODELS_DIR / "cyrillic_symbols.npz"
+            try:
+                image = Recognizer(path)
+                if image.alphabet != CYRILLIC:
+                    raise ValueError(f"{path}: для режима «Кириллица» нужна модель кириллицы")
+            except (OSError, ValueError) as error:
+                with QSignalBlocker(self.language):
+                    self.language.setCurrentIndex(self.language_index)
+                self.status.setText(f"Не удалось загрузить модель кириллицы. {error}")
+                return
+            self.image_models[index] = image
+        previous = self.group.currentText()
+        self.group_preferences[self.language_index] = previous
+        self.language_index = index
+        self.recognizer = self.image_models[index]
+        self.trajectory_recognizer, self.hybrid_recognizer = self.trajectory_models.get(index, (None, None))
         with QSignalBlocker(self.guide_toggle):
             self.guide_toggle.setChecked(self.guide_preferences[index])
         self.canvas.guides = WRITING_GUIDES if self.guide_toggle.isChecked() else None
         self.canvas.update()
-        previous = self.group.currentText()
         if previous in ("A–Z", "a–z"):
             previous = "Буквы"
-        groups = CYRILLIC_GROUPS if cyrillic else LATIN_GROUPS
+        groups = CYRILLIC_GROUPS if index == 1 else LATIN_GROUPS
         with QSignalBlocker(self.group):
             self.group.clear()
             for name, alphabet in groups.items():
                 self.group.addItem(name, alphabet)
-            self.group.setCurrentText(previous)
+            self.group.setCurrentText(self.group_preferences[index] or previous)
         self.change_model(self.model.currentIndex())
 
     def toggle_guides(self, enabled: bool) -> None:
@@ -289,15 +300,22 @@ class MainWindow(QWidget):
     def change_model(self, index: int) -> None:
         if index in (1, 2) and self.trajectory_recognizer is None:
             try:
-                self.trajectory_recognizer = TrajectoryRecognizer(self.trajectory_model)
-                self.hybrid_recognizer = HybridRecognizer(self.recognizer, self.trajectory_recognizer)
+                trajectory = TrajectoryRecognizer(self.trajectory_paths[self.language_index])
+                hybrid = HybridRecognizer(self.recognizer, trajectory)
             except (ValueError, OSError) as error:
-                self.model.setCurrentIndex(0)
+                with QSignalBlocker(self.model):
+                    self.model.setCurrentIndex(0)
+                self.recognition_options_changed()
                 self.status.setText(f"Не удалось загрузить модель траектории. {error}")
                 return
+            self.trajectory_recognizer = trajectory
+            self.hybrid_recognizer = hybrid
+            self.trajectory_models[self.language_index] = trajectory, hybrid
         self.recognition_options_changed()
 
     def recognize(self) -> None:
+        if self.canvas.active:
+            return
         try:
             models = (self.recognizer, self.trajectory_recognizer, self.hybrid_recognizer)
             recognizer = models[self.model.currentIndex()]

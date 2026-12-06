@@ -8,12 +8,13 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PyQt6.QtCore import QLockFile, QPointF, QProcess, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel,
-                             QLineEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtCore import QLockFile, QPointF, QProcess, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from alphabets import CYRILLIC, WRITING_GUIDES
+from recognizer import draw_stroke
 from training.cyrillic_data import (CUSTOM_DIR, LETTERS, ROOT, UNIQUE_LETTERS, Record, custom_writer_id,
                                     read_records, write_records)
 
@@ -21,9 +22,7 @@ PREVIEW_DIR = ROOT / "artifacts" / "cyrillic_preview"
 
 
 class DrawingCanvas(QWidget):
-    """PyQt6 port of the Latin application's dotted canvas and stroke capture."""
-
-    changed = pyqtSignal()
+    changed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -90,11 +89,7 @@ class DrawingCanvas(QWidget):
                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
             for stroke in self.strokes:
-                line = QPolygonF([QPointF(x, y) for x, y in stroke])
-                if len(line) == 1:
-                    painter.drawPoint(line[0])
-                else:
-                    painter.drawPolyline(line)
+                draw_stroke(painter, stroke)
             painter.setClipping(False)
             painter.strokePath(frame, QPen(QColor("#d6dee9")))
 
@@ -106,6 +101,7 @@ class Collector(QWidget):
         self.lock = None
         self.rows = []
         self.target = None
+        self.closing = False
         self.process = QProcess(self)
         self.process.finished.connect(self.preview_finished)
         self.process.errorOccurred.connect(self.preview_error)
@@ -219,18 +215,26 @@ class Collector(QWidget):
         self.start.setText("Завершить сеанс" if recording else "Начать / продолжить")
         self.canvas.setEnabled(recording and self.target is not None)
         ready = recording and self.target is not None and not self.canvas.active
-        self.save.setEnabled(ready and bool(self.canvas.strokes) and
-                             (self.target == "." or any(len(s) > 1 for s in self.canvas.strokes)))
-        self.clear.setEnabled(recording and bool(self.canvas.strokes))
-        self.undo.setEnabled(recording and bool(self.rows) and not self.canvas.strokes)
+        strokes = self.canvas.strokes
+        colon_taps = (self.target == ":" and len(strokes) == 2
+                      and all(len(stroke) == 1 for stroke in strokes) and strokes[0] != strokes[1])
+        self.save.setEnabled(ready and bool(strokes)
+                             and (self.target == "." or colon_taps or any(len(s) > 1 for s in strokes)))
+        self.clear.setEnabled(recording and bool(strokes))
+        self.undo.setEnabled(recording and not strokes and self.last_record_index() is not None)
         self.preview.setEnabled(recording and bool(self.rows)
                                 and self.process.state() == QProcess.ProcessState.NotRunning)
         for shortcut in self.findChildren(QShortcut):
             shortcut.setEnabled(recording)
 
+    def in_current_mode(self, row):
+        return (row.guides is not None) == self.guide_toggle.isChecked()
+
+    def last_record_index(self):
+        return next((i for i in reversed(range(len(self.rows))) if self.in_current_mode(self.rows[i])), None)
+
     def advance(self):
-        counts = Counter(row.label for row in self.rows
-                         if (row.guides is not None) == self.guide_toggle.isChecked())
+        counts = Counter(row.label for row in self.rows if self.in_current_mode(row))
         labels, goal = self.mode.currentData(), self.repeats.value()
         self.target = next((label for label in labels if counts[label] < goal), None)
         done = sum(min(counts[label], goal) for label in labels)
@@ -252,7 +256,8 @@ class Collector(QWidget):
             self.canvas.setFocus()
 
     def undo_sample(self):
-        if self.undo.isEnabled() and self.commit(self.rows[:-1]):
+        index = self.last_record_index()
+        if self.undo.isEnabled() and index is not None and self.commit(self.rows[:index] + self.rows[index+1:]):
             self.advance()
             self.canvas.setFocus()
 
@@ -269,20 +274,26 @@ class Collector(QWidget):
     def render_preview(self):
         if not self.preview.isEnabled():
             return
-        # Qt bindings load different DLLs under Windows. Render in a PySide6 child process.
+        self.status.setText("Формируется превью…")
         self.process.start(sys.executable, ["-X", "utf8", str(ROOT / "training" / "preview_cyrillic.py"),
                                            "--custom", str(self.path), "--output", str(PREVIEW_DIR)])
         self.update_buttons()
-        self.status.setText("Формируется превью…")
 
-    def preview_error(self, _error):
-        self.status.setText(f"Не удалось запустить превью. {self.process.errorString()}")
-        self.update_buttons()
+    def preview_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            if self.closing:
+                self.close()
+                return
+            self.status.setText(f"Не удалось запустить превью. {self.process.errorString()}")
+            self.update_buttons()
 
-    def preview_finished(self, exit_code, _status):
+    def preview_finished(self, exit_code, status):
+        if self.closing:
+            self.close()
+            return
         self.update_buttons()
         path = PREVIEW_DIR / f"{self.path.stem}_preview.png"
-        if exit_code:
+        if status != QProcess.ExitStatus.NormalExit or exit_code != 0:
             error = bytes(self.process.readAllStandardError()).decode("utf-8", "replace").splitlines()
             self.status.setText(error[-1] if error else "Не удалось сформировать превью.")
             return
@@ -304,10 +315,15 @@ class Collector(QWidget):
 
     def closeEvent(self, event):
         if self.process.state() != QProcess.ProcessState.NotRunning:
-            self.process.kill()
-            self.process.waitForFinished()
+            event.ignore()
+            if not self.closing:
+                self.closing = True
+                self.setEnabled(False)
+                self.process.kill()
+            return
         if self.lock:
             self.lock.unlock()
+            self.lock = None
         super().closeEvent(event)
 
 

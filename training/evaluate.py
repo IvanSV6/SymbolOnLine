@@ -39,6 +39,8 @@ def main():
         else:
             samples = {"UJI": [(label, strokes) for label, strokes in uji.records(args.archive, "tst")
                                if label in SYMBOLS]}
+        if not samples or any(not rows for rows in samples.values()):
+            parser.error(f"{args.archive}: тестовая выборка пуста")
         models = None if args.compare_models else [("Изображение", Recognizer())]
         print_results(benchmark(samples, models=models))
         return
@@ -47,6 +49,8 @@ def main():
 
     reader = pendigits.records if args.baseline else pendigits.canvas_records
     rows = [(str(label), strokes) for _, label, strokes in reader(args.archive, "tes")]
+    if not rows:
+        parser.error(f"{args.archive}: тестовая выборка пуста")
     if not args.baseline:
         samples = {"Pendigits": rows}
         print_results(benchmark(samples, models=[("Изображение", Recognizer())]))
@@ -58,7 +62,9 @@ def main():
         matrix[int(label), int(prediction)] += 1
     print(matrix)
     print("Accuracy:", matrix.trace() / matrix.sum())
-    print("Recall:", matrix.diagonal() / matrix.sum(axis=1))
+    support = matrix.sum(axis=1)
+    recall = np.divide(matrix.diagonal(), support, out=np.full(10, np.nan), where=support > 0)
+    print("Recall:", recall)
 
 
 if __name__ == "__main__":

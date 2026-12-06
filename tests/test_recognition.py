@@ -206,6 +206,49 @@ class RecognitionTests(unittest.TestCase):
         window.group.setCurrentText("Знаки")
         self.assertEqual(window.result.text(), ".")
 
+    def test_recognition_waits_for_mouse_release(self):
+        window = MainWindow()
+        self.addCleanup(window.close)
+        window.show()
+        canvas, left = window.canvas, Qt.MouseButton.LeftButton
+        start, end = QPoint(80, 80), QPoint(80, 160)
+        QTest.mousePress(canvas, left, pos=start)
+        QTest.mouseMove(canvas, end)
+        self.assertFalse(window.recognize_button.isEnabled())
+        with patch("main.answer_probabilities", wraps=answer_probabilities) as predict:
+            window.recognize_button.click()
+            window.recognize()
+            predict.assert_not_called()
+        self.assertEqual(window.result.text(), "—")
+        self.assertFalse(canvas.clear_on_next_stroke)
+        QTest.mouseRelease(canvas, left, pos=end)
+        self.assertTrue(window.recognize_button.isEnabled())
+        self.assertEqual(canvas.strokes, [[(80, 80), (80, 160)]])
+        window.recognize_button.click()
+        self.assertNotEqual(window.result.text(), "—")
+
+    def test_clear_cancels_stroke_before_mouse_release(self):
+        window = MainWindow()
+        self.addCleanup(window.close)
+        window.show()
+        canvas, left = window.canvas, Qt.MouseButton.LeftButton
+        clear = next(button for button in window.findChildren(QPushButton) if button.text() == "Очистить")
+        QTest.mousePress(canvas, left, pos=QPoint(80, 80))
+        clear.click()
+        self.assertFalse(window.recognize_button.isEnabled())
+        with patch("main.answer_probabilities", wraps=answer_probabilities) as predict:
+            window.recognize()
+            predict.assert_not_called()
+        QTest.mouseMove(canvas, QPoint(80, 130))
+        QTest.mouseRelease(canvas, left, pos=QPoint(80, 160))
+        self.assertFalse(canvas.active)
+        self.assertEqual(canvas.strokes, [])
+        self.assertEqual(window.result.text(), "—")
+        self.assertTrue(window.recognize_button.isEnabled())
+        QTest.mouseClick(canvas, left, pos=QPoint(120, 140))
+        window.recognize_button.click()
+        self.assertEqual(window.result.text(), ".")
+
     def test_rank_answers_merges_existing_classes_in_free_auto_mode(self):
         for upper in "ZSCOVWX":
             with self.subTest(upper=upper):
@@ -281,6 +324,14 @@ class RecognitionTests(unittest.TestCase):
         self.assertEqual(window.result.text(), "K/k")
         window.guide_toggle.click()
         self.assertEqual(window.result.text(), "K")
+
+    def test_k_with_brief_right_excursion_after_resampling(self):
+        drawing = [[(100 if y == 3 else 29 * (y % 2), y) for y in range(1000)]]
+        for alphabet in (SYMBOLS, LATIN_GROUPS["Буквы"]):
+            for winner, other in ("Kk", "kK"):
+                with self.subTest(alphabet=alphabet, winner=winner):
+                    scores = {winner: 0.6, other: 0.4}
+                    self.assertEqual(rank_answers(scores, alphabet, strokes=drawing)[0], ((winner,), 0.6))
 
     def test_cyrillic_k_and_o_pairs_keep_their_free_writing_scores(self):
         strokes = [[(0, 0), (0, 100)], [(0, 54), (40, 45)], [(0, 54), (45, 93)]]

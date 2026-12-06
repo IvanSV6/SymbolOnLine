@@ -12,7 +12,7 @@ import numpy as np
 
 from hybrid import FREE_TRAJECTORY_WEIGHT, GUIDED_TRAJECTORY_WEIGHT, HybridRecognizer
 from recognizer import (GROUPS, MODEL as SYMBOLS_MODEL, SYMBOLS,
-                        WRITING_GUIDES, Recognizer, answer_probabilities, rank_answers)
+                        WRITING_GUIDES, Recognizer, answer_probabilities, load_guide_weights, rank_answers)
 from training import pendigits, uji
 from trajectory import MODEL as TRAJECTORY_MODEL, TrajectoryRecognizer
 
@@ -65,8 +65,7 @@ def make_models(*, symbols_model=SYMBOLS_MODEL, trajectory_model=TRAJECTORY_MODE
                 protect_small_digits=True):
     image = Recognizer(symbols_model)
     if guide_model is not None:
-        with np.load(guide_model, allow_pickle=False) as archive:
-            image.guide_weights = dict(archive)
+        image.guide_weights = load_guide_weights(guide_model, image.alphabet)
     trajectory = TrajectoryRecognizer(trajectory_model)
     hybrid = HybridRecognizer(image, trajectory, free_weight=free_weight, guided_weight=guided_weight,
                               protect_small_digits=protect_small_digits)

@@ -1,15 +1,23 @@
-import os
-import subprocess
+import json
 import sys
 import unittest
 from dataclasses import replace
-from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
+from PySide6.QtCore import QPoint, QProcess, Qt
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QSignalSpy, QTest
+from PySide6.QtWidgets import QApplication
 
 from recognizer import WRITING_GUIDES, guide_features
-from training.cyrillic_data import ROOT, _tracked_defect, synthetic_records, validate_partitions
+from training.collect_cyrillic import Collector
+from training.cyrillic_data import (Record, _tracked_defect, read_records, synthetic_records,
+                                    validate_partitions, write_records)
 from training.cyrillic_guides import place_on_guides
+from training.preview_cyrillic import alphabet_grid, custom_preview
 
 
 class CyrillicDataTests(unittest.TestCase):
@@ -96,57 +104,125 @@ class CyrillicDataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "встречается в нескольких выборках"):
             validate_partitions([rows["о"], replace(rows["О"], split="test")])
 
-    @unittest.skipUnless(find_spec("PyQt6"), "Сборщику требуется PyQt6")
-    def test_collector_saves_guide_coordinates_and_resumes_per_mode(self):
-        # Give PyQt6 its own process because the other tests create a PySide6 application.
-        script = """
-import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
-from alphabets import WRITING_GUIDES
-from training.collect_cyrillic import Collector
-from training.cyrillic_data import read_records
 
-app = QApplication([])
-with TemporaryDirectory() as directory:
-    window = Collector(Path(directory))
-    window.show()
-    window.author.setText('Тест')
-    window.repeats.setValue(1)
-    window.role.setCurrentText('test')
-    window.toggle_session()
-    first = window.target
-    left = Qt.MouseButton.LeftButton
-    def draw_and_save():
-        QTest.mousePress(window.canvas, left, pos=QPoint(100, 125))
-        QTest.mouseMove(window.canvas, QPoint(130, 170))
-        QTest.mouseRelease(window.canvas, left, pos=QPoint(150, 203))
-        assert window.save.isEnabled()
+class CollectorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
+        self.window = Collector(self.directory)
+        self.addCleanup(self.window.close)
+        self.window.show()
+        self.window.author.setText("Тест")
+        self.window.repeats.setValue(1)
+        self.window.role.setCurrentText("test")
+
+    def draw_and_save(self):
+        canvas, left = self.window.canvas, Qt.MouseButton.LeftButton
+        QTest.mousePress(canvas, left, pos=QPoint(100, 125))
+        QTest.mouseMove(canvas, QPoint(130, 170))
+        QTest.mouseRelease(canvas, left, pos=QPoint(150, 203))
+        self.assertTrue(self.window.save.isEnabled())
+        self.window.save_sample()
+        self.assertFalse(canvas.strokes)
+
+    def test_collector_saves_guide_coordinates_and_resumes_per_mode(self):
+        window = self.window
+        window.toggle_session()
+        first = window.target
+        self.draw_and_save()
+        window.toggle_session()
+        window.guide_toggle.setChecked(True)
+        self.assertEqual(window.canvas.guides, WRITING_GUIDES)
+        window.toggle_session()
+        self.assertFalse(window.guide_toggle.isEnabled())
+        self.assertFalse(window.undo.isEnabled())
+        self.assertEqual(window.target, first)
+        self.draw_and_save()
+        free, guided = list(read_records(window.path))
+        self.assertEqual((free.label, guided.label), (first, first))
+        self.assertIsNone(free.guides)
+        self.assertEqual(guided.guides, WRITING_GUIDES)
+        self.assertEqual(guided.split, "test")
+        data = json.loads(window.path.read_text(encoding="utf-8").splitlines()[1])
+        self.assertEqual(data["guides"], list(WRITING_GUIDES))
+
+        window.toggle_session()
+        window.guide_toggle.setChecked(False)
+        window.toggle_session()
+        self.draw_and_save()
+        last_free = list(read_records(window.path))[-1]
+        window.toggle_session()
+        window.guide_toggle.setChecked(True)
+        window.toggle_session()
+        self.assertTrue(window.undo.isEnabled())
+        window.undo_sample()
+        self.assertEqual(list(read_records(window.path)), [free, last_free])
+        self.assertEqual(window.target, first)
+        self.assertFalse(window.undo.isEnabled())
+
+    def test_colon_accepts_two_distinct_taps_on_release(self):
+        window = self.window
+        window.mode.addItem("Двоеточие", ":")
+        window.mode.setCurrentIndex(window.mode.count() - 1)
+        window.toggle_session()
+        canvas, left = window.canvas, Qt.MouseButton.LeftButton
+        top, bottom = QPoint(100, 150), QPoint(100, 180)
+        QTest.mouseClick(canvas, left, pos=top)
+        self.assertFalse(window.save.isEnabled())
+        QTest.mouseClick(canvas, left, pos=top)
+        self.assertFalse(window.save.isEnabled())
+        canvas.clear()
+        QTest.mouseClick(canvas, left, pos=top)
+        QTest.mousePress(canvas, left, pos=bottom)
+        self.assertFalse(window.save.isEnabled())
+        QTest.mouseRelease(canvas, left, pos=bottom)
+        self.assertTrue(window.save.isEnabled())
         window.save_sample()
-        assert not window.canvas.strokes
-    draw_and_save()
-    window.toggle_session()
-    window.guide_toggle.setChecked(True)
-    assert window.canvas.guides == WRITING_GUIDES
-    window.toggle_session()
-    assert not window.guide_toggle.isEnabled()
-    assert window.target == first
-    draw_and_save()
-    free, guided = list(read_records(window.path))
-    assert free.label == guided.label == first
-    assert free.guides is None
-    assert guided.guides == WRITING_GUIDES
-    assert guided.split == 'test'
-    assert json.loads(window.path.read_text(encoding='utf-8').splitlines()[1])['guides'] == list(WRITING_GUIDES)
-    window.close()
-"""
-        result = subprocess.run([sys.executable, "-X", "utf8", "-c", script], cwd=ROOT, timeout=30,
-                                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"}, capture_output=True,
-                                encoding="utf-8")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        row, = read_records(window.path)
+        self.assertEqual(row.label, ":")
+        self.assertEqual(row.strokes, [[(100, 150)], [(100, 180)]])
+
+    def test_preview_requires_normal_exit_with_zero_code(self):
+        window = self.window
+        window.path = self.directory / "record.jsonl"
+        with patch("training.collect_cyrillic.QPixmap") as pixmap:
+            window.preview_finished(0, QProcess.ExitStatus.CrashExit)
+            self.assertIn("Не удалось сформировать", window.status.text())
+            window.preview_finished(1, QProcess.ExitStatus.NormalExit)
+            self.assertIn("Не удалось сформировать", window.status.text())
+            pixmap.assert_not_called()
+
+    def test_window_closes_after_running_preview_exits(self):
+        window = self.window
+        window.toggle_session()
+        started = QSignalSpy(window.process.started)
+        finished = QSignalSpy(window.process.finished)
+        window.process.start(sys.executable, ["-c", "import time; time.sleep(20)"])
+        self.assertTrue(started.count() or started.wait(5000))
+        with patch.object(window.process, "waitForFinished") as wait:
+            window.close()
+            wait.assert_not_called()
+        self.assertTrue(finished.count() or finished.wait(5000))
+        self.app.processEvents()
+        self.assertFalse(window.isVisible())
+        self.assertIsNone(window.lock)
+
+    def test_preview_renders_digits_signs_and_empty_grid(self):
+        source = self.directory / "records.jsonl"
+        records = [Record("7", [[(10, 10), (30, 10), (15, 40)]], "custom:A", "custom", "test"),
+                   Record(":", [[(20, 20)], [(20, 40)]], "custom:A", "custom", "test")]
+        write_records(source, records)
+        preview = self.directory / "preview.png"
+        with patch("training.preview_cyrillic.alphabet_grid", wraps=alphabet_grid) as render:
+            custom_preview(source, preview)
+            self.assertEqual([label for label, _ in render.call_args.args[0]], ["7", ":"])
+        self.assertFalse(QImage(str(preview)).isNull())
+        empty = self.directory / "empty-grid.png"
+        alphabet_grid([], empty, "Пустая сетка", "")
+        self.assertFalse(QImage(str(empty)).isNull())
 
 
 if __name__ == "__main__":

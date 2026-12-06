@@ -5,6 +5,7 @@ from dataclasses import replace
 from random import Random
 from statistics import median
 from string import digits
+from warnings import warn
 
 import numpy as np
 
@@ -93,14 +94,14 @@ def place_on_guides(row, log_height=0, shift=0, tilt=0):
     else:
         scale = (bottom - top) * size / (y_max - y_min) if y_max > y_min else 1
 
-    def transform(path, offset):
+    def transform(path):
         return [(float(center + (x - center) * scale),
-                 float(baseline + bottom * size + (y - y_max + tilt * (x - center)) * scale + offset))
+                 float(baseline + bottom * size + (y - y_max + tilt * (x - center)) * scale))
                 for x, y in path]
 
-    placed = [transform(path, 0) for path in body]
+    placed = [transform(path) for path in body]
     if len(body) != len(row.strokes):
-        marks = [transform(path, 0) for path in row.strokes[len(body):]]
+        marks = [transform(path) for path in row.strokes[len(body):]]
         offset = min(y for path in placed for _, y in path) - .20 * size - max(
             y for path in marks for _, y in path)
         placed.extend([[(x, y + offset) for x, y in path] for path in marks])
@@ -109,6 +110,8 @@ def place_on_guides(row, log_height=0, shift=0, tilt=0):
 
 def load_partitions(directory, custom):
     base = {split: base_records(split, directory) for split in SPLITS}
+    if not custom.is_dir():
+        warn(f"{custom}: каталог пользовательских записей недоступен или отсутствует", stacklevel=2)
     mouse = {split: custom_records(split, custom) for split in SPLITS}
     validate_partitions(row for split in SPLITS for row in base[split] + mouse[split])
     return base, mouse

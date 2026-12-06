@@ -3,10 +3,8 @@ import argparse
 from collections import Counter
 from pathlib import Path
 
-import numpy as np
-
-from hybrid import combine
-from recognizer import MODEL as SYMBOLS_MODEL, SYMBOLS, WRITING_GUIDES, Recognizer
+from hybrid import HybridRecognizer, combine
+from recognizer import MODEL as SYMBOLS_MODEL, SYMBOLS, WRITING_GUIDES, Recognizer, load_guide_weights
 from training.split import split_pendigits, split_uji
 from trajectory import MODEL as TRAJECTORY_MODEL, TrajectoryRecognizer
 
@@ -15,9 +13,9 @@ def tune(archive, *, symbols_model=SYMBOLS_MODEL, trajectory_model=TRAJECTORY_MO
          guide_model=None, pendigits_archive=None):
     _, validation = split_uji(archive)
     image, trajectory = Recognizer(symbols_model), TrajectoryRecognizer(trajectory_model)
+    HybridRecognizer(image, trajectory)
     if guide_model is not None:
-        with np.load(guide_model, allow_pickle=False) as guide_weights:
-            image.guide_weights = dict(guide_weights)
+        image.guide_weights = load_guide_weights(guide_model, image.alphabet)
     uji = [(label, strokes) for _, label, strokes in validation if label in SYMBOLS]
     pen = []
     if pendigits_archive is not None:

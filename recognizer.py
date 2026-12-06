@@ -11,6 +11,8 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF
 
 from alphabets import CYRILLIC, CYRILLIC_LETTERS, PUNCTUATION, WRITING_GUIDES
+from model_archive import (parameter, read_alphabet, read_archive, validate_free_head,
+                           validate_guide_branch)
 
 type Point = tuple[float, float]
 type Strokes = Sequence[Sequence[Point]]
@@ -172,7 +174,10 @@ def _is_printed_k(strokes):
     if tail >= 0.08:
         return False
     x, y = np.concatenate(regular_paths).T
-    overhang = np.quantile(y[x >= 0.60], 0.10) - np.quantile(y[x <= 0.30], 0.10)
+    right, left = y[x >= 0.60], y[x <= 0.30]
+    if not right.size or not left.size:
+        return False
+    overhang = np.quantile(right, 0.10) - np.quantile(left, 0.10)
     junction = np.median(junctions) if junctions else 0.5
     # Print-likeness log odds calibrated on the UJI training writers.
     features = (*geometry, overhang, junction, len(paths), tail)
@@ -206,21 +211,32 @@ def draw_stroke(painter: QPainter, stroke: Sequence[Point] | np.ndarray) -> None
 
 def normalized_strokes(strokes: Strokes, min_span: float = 0) -> list[np.ndarray]:
     """Center the drawing; preserve small marks relative to the minimum span."""
-    paths = [np.asarray(stroke, dtype=float) for stroke in strokes if len(stroke)]
+    if not np.isfinite(min_span) or min_span < 0:
+        raise ValueError("Некорректный минимальный размер рисунка")
+    paths = stroke_arrays(strokes)
     if not paths:
         raise ValueError("Нарисуйте символ")
     points = np.concatenate(paths)
-    if not np.isfinite(points).all():
-        raise ValueError("Некорректные координаты штриха")
     if not min_span and not any(np.any(path != path[0]) for path in paths):
         raise ValueError("Нарисуйте цифру")
     low = points.min(axis=0)
-    span = points.max(axis=0) - low
+    with np.errstate(over="ignore"):
+        span = points.max(axis=0) - low
     scale = max(span.max(), min_span)
     if not np.isfinite(scale):
         raise ValueError("Некорректный размер рисунка")
     center = 0.5 * (span / scale)
     return [(path - low) / scale - center for path in paths]
+
+
+def stroke_arrays(strokes: Strokes) -> list[np.ndarray]:
+    try:
+        paths = [np.asarray(stroke, dtype=float) for stroke in strokes if len(stroke)]
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("Некорректные координаты штриха") from error
+    if any(path.ndim != 2 or path.shape[1] != 2 or not np.isfinite(path).all() for path in paths):
+        raise ValueError("Некорректные координаты штриха")
+    return paths
 
 
 def rasterize(strokes: Strokes, *, min_span: float = 0) -> np.ndarray:
@@ -256,11 +272,23 @@ def guide_features(strokes: Strokes, guides: tuple[float, float]) -> np.ndarray:
     gap = baseline - upper
     if not np.isfinite(gap) or gap <= 0:
         raise ValueError("Некорректное положение направляющих")
-    ys = [y for stroke in strokes for _, y in stroke]
-    if not ys:
+    if not stroke_arrays(strokes):
         raise ValueError("Нарисуйте символ")
+    ys = [y for stroke in strokes for _, y in stroke]
     bottom = max(ys)
-    return np.array([(bottom - min(ys)) / gap, (bottom - baseline) / gap], dtype=np.float32)
+    with np.errstate(over="ignore", invalid="ignore"):
+        features = np.array([(bottom - min(ys)) / gap, (bottom - baseline) / gap], dtype=np.float32)
+    if not np.isfinite(features).all():
+        raise ValueError("Некорректные признаки разлиновки")
+    return features
+
+
+def load_guide_weights(path, alphabet):
+    weights = read_archive(path)
+    if alphabet != SYMBOLS or "labels" in weights:
+        read_alphabet(weights, path, alphabet)
+    validate_guide_branch(weights, path, alphabet, "hidden", "output")
+    return weights
 
 
 class Recognizer:
@@ -268,9 +296,18 @@ class Recognizer:
     k_case_coefficients = (0.03787968, -2.12628674, 0.51830872, 1.01684232)
 
     def __init__(self, path=MODEL) -> None:
-        with np.load(path, allow_pickle=False) as archive:
-            self.weights = dict(archive)
-        self.alphabet = "".join(self.weights["labels"])
+        self.path = path
+        self.weights = w = read_archive(path)
+        self.alphabet = read_alphabet(w, path, SYMBOLS, CYRILLIC)
+        first, *_ = parameter(w, path, "conv1.weight", (None, 1, 3, 3)).shape
+        parameter(w, path, "conv1.bias", (first,))
+        second, *_ = parameter(w, path, "conv2.weight", (None, first, 3, 3)).shape
+        parameter(w, path, "conv2.bias", (second,))
+        features, _ = parameter(w, path, "embed.weight", (None, second * 6 * 6)).shape
+        parameter(w, path, "embed.bias", (features,))
+        parameter(w, path, "head.weight", (len(self.alphabet), features))
+        parameter(w, path, "head.bias", (len(self.alphabet),))
+        validate_free_head(w, path, features, FREE_SYMBOLS if self.alphabet == SYMBOLS else "")
 
     @property
     def has_free_head(self):
@@ -279,11 +316,7 @@ class Recognizer:
     @cached_property
     def guide_weights(self):
         path = CYRILLIC_GUIDE_MODEL if self.alphabet == CYRILLIC else GUIDE_MODEL
-        with np.load(path, allow_pickle=False) as archive:
-            weights = dict(archive)
-        if self.alphabet == CYRILLIC and not np.array_equal(weights["labels"], self.weights["labels"]):
-            raise ValueError("Метки кириллической разлиновки не совпадают с моделью изображения")
-        return weights
+        return load_guide_weights(path, self.alphabet)
 
     @staticmethod
     def _features(image: np.ndarray, weights) -> np.ndarray:
@@ -302,6 +335,8 @@ class Recognizer:
         if not selected:
             raise ValueError("В группе нет поддерживаемых символов")
         scores = scores[selected]
+        if not np.isfinite(scores).all():
+            raise ValueError("Некорректные оценки модели")
         relative = np.exp((scores - scores.max()).astype(np.float64))
         probabilities = relative / relative.sum()
         return {str(label): float(p) for label, p in zip(labels[selected], probabilities)}
@@ -345,8 +380,10 @@ class Recognizer:
 
     @staticmethod
     def _click_probabilities(strokes, alphabet):
+        if not stroke_arrays(strokes):
+            return None
         points = [tuple(point) for stroke in strokes for point in stroke]
-        if points and np.isfinite(points[0]).all() and all(point == points[0] for point in points):
+        if all(point == points[0] for point in points):
             return {label: float(label == ".") for label in alphabet}
         return None
 

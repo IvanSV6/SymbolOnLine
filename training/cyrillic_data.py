@@ -7,7 +7,7 @@ import re
 import sys
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from math import cos, hypot, isfinite, pi, sin
 from pathlib import Path
 from random import Random
@@ -57,17 +57,40 @@ def custom_writer_id(name: str) -> str:
 
 
 def read_records(path: Path) -> Iterable[Record]:
-    with path.open(encoding="utf-8") as source:
-        for line in source:
-            row = json.loads(line)
-            row["strokes"] = [[tuple(point) for point in stroke] for stroke in row["strokes"]]
-            yield Record(**row)
+    with path.open("rb") as source:
+        for line_number, line in enumerate(source, 1):
+            try:
+                data = json.loads(line.decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("ожидается объект JSON")
+                row = Record(**data)
+                if not isinstance(row.label, str) or len(row.label) != 1 or row.label not in CLASSES:
+                    raise ValueError(f"неизвестная метка {row.label!r}")
+                if row.split not in SPLITS:
+                    raise ValueError(f"неизвестная выборка {row.split!r}")
+                if not isinstance(row.writer_id, str) or not row.writer_id.strip():
+                    raise ValueError("пустой или некорректный идентификатор автора")
+                if not isinstance(row.source, str) or not row.source.strip():
+                    raise ValueError("пустой или некорректный источник")
+                strokes = row.strokes
+                if (not isinstance(strokes, list) or not strokes
+                        or any(not isinstance(stroke, list) or not stroke for stroke in strokes)
+                        or any(not isinstance(point, list) or len(point) != 2
+                               or any(type(value) not in (int, float) or not isfinite(value) for value in point)
+                               for stroke in strokes for point in stroke)):
+                    raise ValueError("некорректные координаты штрихов")
+                row = replace(row, strokes=[[tuple(point) for point in stroke] for stroke in strokes])
+            except (TypeError, ValueError, OverflowError) as error:
+                raise ValueError(f"{path}:{line_number}: {error}") from error
+            yield row
 
 
 def base_records(split, directory=DATA_DIR):
-    rows = list(read_records(directory / f"{split}.jsonl"))
-    if any(row.split != split for row in rows):
-        raise ValueError(f"Unexpected split in {split}.jsonl")
+    path = directory / f"{split}.jsonl"
+    rows = list(read_records(path))
+    for line, row in enumerate(rows, 1):
+        if row.split != split:
+            raise ValueError(f"{path}:{line}: ожидается выборка {split}, получена {row.split}")
     # The builder may already have copied custom records into these files.
     return [row for row in rows if row.source != "custom"]
 
@@ -333,7 +356,8 @@ def validate_partitions(rows):
     writers = {}
     for row in rows:
         if (len(row.label) != 1 or row.label not in CLASSES or row.split not in SPLITS
-                or not row.writer_id or not _usable(row.label, row.strokes)):
+                or not isinstance(row.writer_id, str) or not row.writer_id.strip()
+                or not _usable(row.label, row.strokes)):
             raise ValueError(f"Некорректная запись: {row.writer_id}, {row.label!r}")
         if writers.setdefault(row.writer_id, row.split) != row.split:
             raise ValueError(f"Автор {row.writer_id} встречается в нескольких выборках")

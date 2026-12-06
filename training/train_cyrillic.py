@@ -3,17 +3,18 @@ import argparse
 from dataclasses import replace
 from pathlib import Path
 from string import digits
-from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
 from torch.nn import functional as F
 
-from recognizer import MODELS_DIR, SYMBOL_MIN_SPAN, rasterize
-from training.cyrillic_data import CLASSES, base_records, custom_records
+from recognizer import SYMBOL_MIN_SPAN, Recognizer, rasterize
+from training.cyrillic_data import CLASSES, CUSTOM_DIR, DATA_DIR
+from training.cyrillic_guides import load_partitions
+from training.model_export import CANDIDATES, export_archive
 from training.train_symbols import Network as CNN, augment
 from training.train_trajectory import Network as GRU
-from trajectory import trajectory_features
+from trajectory import TrajectoryRecognizer, trajectory_features
 
 STEP = 1 / 16
 
@@ -27,11 +28,16 @@ def batches(order, inputs, recurrent):
             yield pool[offset:offset + 96]
 
 
-def train(kind, epochs, threads):
+def train(kind, epochs, threads, *, output=None, data=DATA_DIR, custom=CUSTOM_DIR):
+    partitions, mouse = load_partitions(data, custom)
+    if not partitions["train"] or not partitions["val"]:
+        raise ValueError(f"{data}: для обучения нужны непустые train.jsonl и val.jsonl")
+    if output is None:
+        output = CANDIDATES / f"cyrillic_{kind}.npz"
     torch.manual_seed(189)
     torch.set_num_threads(threads)
     rng = np.random.default_rng(189)
-    base = base_records("train")
+    base = partitions["train"]
     # Teach both scales of digit inference, keeping the variants in the training split.
     for digit in digits:
         examples = [row for row in base if row.label == digit]
@@ -40,9 +46,8 @@ def train(kind, epochs, threads):
             scale = rng.uniform(8, 55) / np.ptp(np.concatenate(row.strokes), axis=0).max()
             base.append(replace(row, strokes=[np.asarray(path) * scale for path in row.strokes],
                                 source="scaled-digit"))
-    mouse = custom_records("train")
-    fit = base + mouse
-    rows = fit + base_records("val")
+    fit = base + mouse["train"]
+    rows = fit + partitions["val"]
     recurrent = kind == "trajectory"
     if recurrent:
         model = GRU(classes=len(CLASSES))
@@ -84,20 +89,21 @@ def train(kind, epochs, threads):
         if macro > best:
             best = macro
             weights = {k: v.detach().cpu().numpy() for k, v in model.state_dict().items()}
-            output = MODELS_DIR / f"cyrillic_{kind}.npz"
-            with TemporaryDirectory(dir=MODELS_DIR) as directory:
-                checkpoint = Path(directory) / output.name
-                np.savez_compressed(checkpoint, **weights, labels=list(CLASSES), epoch=epoch,
-                                    val_macro_recall=macro, min_span=SYMBOL_MIN_SPAN, step=STEP)
-                checkpoint.replace(output)
+            validate = TrajectoryRecognizer if recurrent else Recognizer
+            export_archive(output, validate, **weights, labels=list(CLASSES), epoch=epoch,
+                           val_macro_recall=macro, min_span=SYMBOL_MIN_SPAN, step=STEP)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=("symbols", "trajectory"))
+    parser.add_argument("--data", type=Path, default=DATA_DIR, help="Directory with train/val/test JSONL files")
+    parser.add_argument("--custom", type=Path, default=CUSTOM_DIR, help="Directory with collector JSONL files")
+    parser.add_argument("--output", type=Path,
+                        help="Output NPZ (default: artifacts/candidates/cyrillic_<kind>.npz)")
     parser.add_argument("--epochs", type=int, default=24)
     parser.add_argument("--threads", type=int, default=2)
     args = parser.parse_args()
     if min(args.epochs, args.threads) < 1:
         parser.error("epochs and threads must be positive")
-    train(args.kind, args.epochs, args.threads)
+    train(args.kind, args.epochs, args.threads, output=args.output, data=args.data, custom=args.custom)

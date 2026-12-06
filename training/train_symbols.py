@@ -8,9 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from recognizer import (K_STEM_OVERHANG_THRESHOLD, MODEL, SYMBOL_MIN_SPAN,
-                        SYMBOLS, k_stem_geometry, rasterize)
+from recognizer import (K_STEM_OVERHANG_THRESHOLD, MODEL, SYMBOL_MIN_SPAN, SYMBOLS,
+                        Recognizer, k_stem_geometry, rasterize)
 from samples import DEMO
+from training.model_export import CANDIDATES, export_archive
 from training.split import split_pendigits, split_uji
 
 
@@ -174,7 +175,7 @@ def train(pen_archive, uji_archive, output, *, filter_k_overhang=False, epochs=4
     else:
         print(f"Best epoch {best_epoch}, val_macro_recall={best[0]:.4f}", flush=True)
     weights = {key: tensor.detach().cpu().numpy() for key, tensor in checkpoint.items()}
-    np.savez_compressed(output, **weights, labels=list(SYMBOLS))
+    export_archive(output, Recognizer, **weights, labels=list(SYMBOLS))
 
 
 if __name__ == "__main__":
@@ -183,7 +184,8 @@ if __name__ == "__main__":
     parser.add_argument("uji", type=Path)
     parser.add_argument("--filter-k-overhang", action="store_true",
                         help="Omit UJI training k drawings with at most 4%% stem overhang")
-    parser.add_argument("--output", type=Path, default=MODEL)
+    parser.add_argument("--output", type=Path, default=CANDIDATES / MODEL.name,
+                        help="Output NPZ (default: artifacts/candidates/symbols.npz)")
     parser.add_argument("--epochs", type=int, default=48)
     parser.add_argument("--pen-per-epoch", type=int, default=1200)
     parser.add_argument("--synthetic-i", type=int, choices=range(121), metavar="0–120", default=120)

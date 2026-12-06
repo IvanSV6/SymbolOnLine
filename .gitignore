@@ -4,5 +4,6 @@ venv/
 __pycache__/
 *.py[cod]
 /artifacts/cyrillic_preview/
+/artifacts/candidates/
 /data/cyrillic/
 /data/cyrillic_custom/

@@ -7,7 +7,9 @@ import numpy as np
 import torch
 from torch import nn
 
-from recognizer import GUIDE_MODEL, MODEL, SYMBOL_MIN_SPAN, WRITING_GUIDES, Recognizer, guide_features, rasterize
+from recognizer import (GUIDE_MODEL, MODEL, SYMBOL_MIN_SPAN, SYMBOLS, WRITING_GUIDES, Recognizer,
+                        guide_features, load_guide_weights, rasterize)
+from training.model_export import CANDIDATES, export_archive
 from training.split import split_uji
 
 
@@ -83,6 +85,8 @@ def train(archive: Path, output: Path, *, symbols_model=MODEL, grouped=False,
     torch.manual_seed(189)
     torch.set_num_threads(2)
     model = Recognizer(symbols_model)
+    if model.alphabet != SYMBOLS:
+        raise ValueError(f"{symbols_model}: для обучения разлиновки нужна латинская CNN")
     fit, held_out = split_uji(archive, full_train=full_train)
     validation = [(label, s) for _, label, s in held_out]
     train_rows = [(label, s) for _, label, s in fit]
@@ -116,14 +120,15 @@ def train(archive: Path, output: Path, *, symbols_model=MODEL, grouped=False,
     else:
         weights, strengths = select_strengths(model, weights, validation, grouped=grouped)
         print("Validation writers:", sorted({writer for writer, _, _ in held_out}))
-    np.savez_compressed(output, **weights)
+    export_archive(output, lambda candidate: load_guide_weights(candidate, SYMBOLS), **weights)
     print("Selected (other, 0/O/o, apostrophe/comma):", strengths)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("uji", type=Path)
-    parser.add_argument("--output", type=Path, default=GUIDE_MODEL)
+    parser.add_argument("--output", type=Path, default=CANDIDATES / GUIDE_MODEL.name,
+                        help="Output NPZ (default: artifacts/candidates/guides.npz)")
     parser.add_argument("--symbols-model", type=Path, default=MODEL)
     parser.add_argument("--group-strengths", action="store_true")
     parser.add_argument("--full-train", action="store_true")

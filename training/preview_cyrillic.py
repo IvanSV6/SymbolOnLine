@@ -14,8 +14,9 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter, QPen, QPolygonF
 
+from alphabets import CYRILLIC
 from recognizer import SYMBOL_MIN_SPAN, draw_stroke, normalized_strokes, rasterize
-from training.cyrillic_data import (LETTERS, ROOT, STYLES, add_source_arguments, build_dataset,
+from training.cyrillic_data import (ROOT, STYLES, add_source_arguments, build_dataset,
                                     read_records, synthetic_records)
 
 OUTPUT = ROOT / "artifacts" / "cyrillic_preview"
@@ -111,9 +112,9 @@ def _save(image, path):
 
 
 def alphabet_grid(groups, path, title, description, *, vector=False):
-    per_column = (len(groups) + 2) // 3
+    per_column = max(1, (len(groups) + 2) // 3)
     columns = (len(groups) + per_column - 1) // per_column
-    column_width = LABEL + max(len(rows) for _, rows in groups) * STEP + 10
+    column_width = LABEL + max((len(rows) for _, rows in groups), default=0) * STEP + 10
     image = _sheet(max(660, 2 * PAD + columns * column_width), HEADER + per_column * ROW + PAD)
     with QPainter(image) as painter:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -171,7 +172,7 @@ def custom_preview(source, destination):
         raise ValueError("Сначала запишите образец")
     synth = _examples(synthetic_records(repeats=1), seed=42)
     groups = [(label, synth[label][::2][:2] + custom[label][i:i+3])
-              for label in LETTERS for i in range(0, len(custom[label]), 3)]
+              for label in CYRILLIC for i in range(0, len(custom[label]), 3)]
     alphabet_grid(groups, destination, "Ваш почерк и синтетика",
                   "Два синтетических образца слева, ваши записи справа. Вход CNN, 32 × 32.")
 
@@ -198,17 +199,17 @@ def main():
         return
     examples = _examples(build_dataset(seed=args.seed, uji=args.uji, pendigits=args.pendigits,
                                        tracked=args.tracked), args.seed)
-    groups = [(label, examples[label]) for label in LETTERS]
-    if len(groups) != 66 or any(len(rows) != 5 for _, rows in groups):
-        raise ValueError("На листе ожидаются 66 букв по пять вариантов")
+    groups = [(label, examples.get(label, [])) for label in CYRILLIC]
+    if any(len(rows) != 5 for _, rows in groups):
+        raise ValueError("На листе ожидаются 92 символа по пять вариантов")
     alphabet_grid(groups, args.output / "alphabet_grid.png", "Кириллица · вход CNN",
-                  "66 букв × 5 вариантов. Растр 32 × 32, увеличенный вдвое. Чёрный цвет соответствует штриху.")
+                  "92 символа × 5 вариантов. Растр 32 × 32, увеличенный вдвое. Чёрный цвет соответствует штриху.")
     alphabet_grid(groups, args.output / "trajectories_grid.png", "Кириллица · траектории пера",
                   "Цвет различает штрихи. Зелёная точка с номером отмечает начало, стрелка показывает направление.",
                   vector=True)
     confusable_grid({label: rows[:2] + [rows[-1]] for label, rows in examples.items()},
                     args.output / "confusable_pairs.png")
-    print(f"{args.output}: три PNG, 66 букв по пять вариантов на каждом листе алфавита")
+    print(f"{args.output}: три PNG, 92 символа по пять вариантов на каждом листе алфавита")
 
 
 if __name__ == "__main__":

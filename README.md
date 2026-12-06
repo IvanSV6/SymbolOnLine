@@ -54,7 +54,7 @@ GRU используется в режиме «По траектории» и в
 
 Штрихи центрируются по общей рамке с минимальным размером 60 пикселей. Внутри каждого штриха точки пересэмплируются по длине с шагом 1/32 в нормализованных координатах. Концы штрихов и отдельные точки сохраняются. Однослойная GRU с 64 скрытыми признаками читает координаты, их приращения и индикатор начала штриха. Линейный слой по последнему состоянию выдаёт оценки 78 символов. При включённых линиях отдельная обученная ветвь добавляет геометрические поправки по исходным координатам. Все вычисления в приложении выполняет NumPy.
 
-Для воспроизведения укажите пути к архивам Pendigits и UJI в переменных PowerShell `$archive` и `$uji` (команды загрузки приведены ниже). Обучение использует seed 189, 32 автора UJI для подгонки весов и восемь других авторов раздела `trn` для выбора эпохи и силы поправки. В каждую эпоху добавляются 1 200 рисунков из обучающей части Pendigits. После экспорта скрипт сравнивает выходные оценки PyTorch и NumPy на валидационных примерах.
+Для воспроизведения укажите пути к архивам Pendigits и UJI в переменных PowerShell `$archive` и `$uji` (команды загрузки приведены ниже). Обучение использует seed 189, 32 автора UJI для подгонки весов и восемь других авторов раздела `trn` для выбора эпохи и силы поправки. В каждую эпоху добавляются 1 200 рисунков из обучающей части Pendigits. Перед заменой выходного архива скрипт сравнивает оценки PyTorch и NumPy на валидационных примерах.
 
 ```powershell
 .\venv\Scripts\python.exe -m training.train_trajectory $archive $uji
@@ -304,6 +304,11 @@ curl.exe -fLsS 'https://archive.ics.uci.edu/static/public/81/pen+based+recogniti
 
 Для воспроизведения обучения нужны CPU-версия PyTorch и утилита `gzip` в PATH для распаковки файлов Unix compress. На Windows подойдёт `gzip.exe` из Git for Windows (каталог `usr\bin`). Обучение выполнено с Python 3.14 и PyTorch 2.15.0+cpu.
 
+Скрипты обучения по умолчанию сохраняют проверенные веса в `artifacts/candidates/`.
+Для публикации укажите `--output` с путём к нужному архиву в `models/`.
+У `training.train_cyrillic_guides` аргумент `--output` задаёт каталог для пары архивов,
+а `--models` задаёт каталог входных моделей.
+
 ```powershell
 $archive = Join-Path $env:TEMP 'symbol-pendigits.zip'
 curl.exe -fLsS 'https://archive.ics.uci.edu/static/public/81/pen+based+recognition+of+handwritten+digits.zip' -o $archive
@@ -346,7 +351,6 @@ curl.exe -fLsS 'https://archive.ics.uci.edu/static/public/177/uji+pen+characters
 ```powershell
 .\venv\Scripts\python.exe training/cyrillic_data.py
 .\venv\Scripts\python.exe training/preview_cyrillic.py
-.\venv\Scripts\python.exe -m pip install PyQt6
 .\venv\Scripts\python.exe training/collect_cyrillic.py
 ```
 
@@ -381,14 +385,14 @@ curl.exe -fLsS 'https://archive.ics.uci.edu/static/public/177/uji+pen+characters
 Выберите «Кириллица» для ввода русских букв, цифр и знаков. Без разлиновки
 22 пары букв могут давать двойной ответ в группах «Все символы» и «Буквы».
 С разлиновкой каждая буква показывается в распознанном регистре. Приложение
-запоминает положение переключателя отдельно для каждого алфавита.
+запоминает разлиновку и выбранную группу отдельно для каждого алфавита.
 
 Для повторного обучения только разлиновки запустите
 `training.train_cyrillic_guides` из корня проекта в окружении с PyTorch.
 Скрипт использует UJI, типографски размещённую синтетику, имитацию Pendigits
-и пользовательские записи с координатами линий. Он сохраняет ветвь CNN
-в `models/cyrillic_guides.npz`, а ветвь GRU и вес гибрида для разлиновки
-добавляет в `models/cyrillic_trajectory.npz`. Коэффициенты выбираются на
+и пользовательские записи с координатами линий. В каталоге кандидатов он сохраняет
+ветвь CNN в `cyrillic_guides.npz` и обновлённую GRU с весом гибрида
+в `cyrillic_trajectory.npz`. Коэффициенты выбираются на
 валидации. Оценка показывает результаты по каждому источнику и сохраняет
 сопоставимость со старым тестом свободного ввода.
 
@@ -398,7 +402,7 @@ curl.exe -fLsS 'https://archive.ics.uci.edu/static/public/177/uji+pen+characters
 ```
 
 Для обучения базовых моделей с нуля доступны прежние команды. Веса лучшей эпохи
-сохраняются в `models/cyrillic_symbols.npz` и `models/cyrillic_trajectory.npz`.
+сохраняются в `artifacts/candidates/cyrillic_symbols.npz` и `artifacts/candidates/cyrillic_trajectory.npz`.
 После замены базовых весов заново обучите поправки по линиям.
 `benchmark_cyrillic --tune` подбирает вес GRU для свободного ввода.
 

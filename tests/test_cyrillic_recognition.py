@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from random import Random
 from string import digits
@@ -161,7 +162,7 @@ class CyrillicRecognitionTests(unittest.TestCase):
         QTest.mouseClick(window.canvas, left, pos=QPoint(35, 40))
         QTest.mouseClick(window.findChild(QPushButton, "recognize"), left)
         window.language.setCurrentText("Латиница")
-        self.assertEqual(window.group.currentText(), "Знаки")
+        self.assertEqual(window.group.currentText(), "Все символы")
         self.assertTrue(window.guide_toggle.isEnabled())
         self.assertEqual(window.canvas.guides, WRITING_GUIDES)
         self.assertEqual(window.result.text(), ".")
@@ -170,6 +171,44 @@ class CyrillicRecognitionTests(unittest.TestCase):
         app.processEvents()
         self.assertEqual(window.canvas.strokes, [])
         self.assertEqual(window.result.text(), "—")
+
+    def test_window_caches_models_and_restores_groups_per_language(self):
+        app = QApplication.instance() or QApplication([])
+        with patch("model_archive.np.load", wraps=np.load) as load:
+            window = MainWindow()
+            self.addCleanup(window.close)
+            window.model.setCurrentIndex(2)
+            window.group.setCurrentText("a–z")
+            window.guide_toggle.setChecked(True)
+            window.canvas.strokes = [[(80, 120), (120, 170), (90, 200)]]
+            window.recognize()
+            window.language.setCurrentIndex(1)
+            self.assertEqual(window.group.currentText(), "Буквы")
+            window.group.setCurrentText("Цифры")
+            window.guide_toggle.setChecked(True)
+            for _ in range(2):
+                window.language.setCurrentIndex(0)
+                self.assertEqual(window.group.currentText(), "a–z")
+                window.language.setCurrentIndex(1)
+                self.assertEqual(window.group.currentText(), "Цифры")
+        self.assertEqual(Counter(Path(call.args[0].name).name for call in load.call_args_list),
+                         dict.fromkeys((path.name for path in MODELS_DIR.glob("*.npz")), 1))
+
+    def test_window_falls_back_to_cnn_without_a_nested_model_change(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(trajectory_model=MODELS_DIR / "cyrillic_trajectory.npz")
+        self.addCleanup(window.close)
+        window.canvas.strokes = [[(41, 90)]]
+        window.recognize()
+        changes = []
+        window.model.currentIndexChanged.connect(changes.append)
+        window.model.setCurrentIndex(2)
+        self.assertEqual(changes, [2])
+        self.assertEqual(window.model.currentIndex(), 0)
+        self.assertIsNone(window.trajectory_recognizer)
+        self.assertIsNone(window.hybrid_recognizer)
+        self.assertEqual(window.result.text(), ".")
+        self.assertIn("cyrillic_trajectory.npz", window.status.text())
 
     def test_window_recalculates_cyrillic_without_loading_latin_guides(self):
         app = QApplication.instance() or QApplication([])

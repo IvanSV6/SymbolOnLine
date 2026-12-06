@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
 from recognizer import SYMBOLS, SYMBOL_MIN_SPAN, WRITING_GUIDES, guide_features
+from training.model_export import CANDIDATES, export_archive
 from training.split import split_pendigits, split_uji
 from training.train_guides import scale_output
 from trajectory import MODEL, STEP, TrajectoryRecognizer, trajectory_features
@@ -110,12 +111,15 @@ def train(pen_archive, uji_archive, output, *, epochs=48, full_train=False):
     if full_train:
         weights["guide.2.weight"], weights["guide.2.bias"] = scale_output(
             weights["guide.2.weight"], weights["guide.2.bias"], list(SYMBOLS), (1.0, 0.0, 1.0))
-    np.savez_compressed(output, **weights, strength=np.float32(strength), labels=list(SYMBOLS),
-                        min_span=SYMBOL_MIN_SPAN, step=STEP)
-    exported = TrajectoryRecognizer(output)
-    for i in (fit[:13] if full_train else valid[::13]):
-        np.testing.assert_allclose(exported.scores(sequences[i].numpy()), base[i].numpy(),
-                                   rtol=2e-4, atol=2e-4)
+
+    def validate_export(candidate):
+        exported = TrajectoryRecognizer(candidate)
+        for i in (fit[:13] if full_train else valid[::13]):
+            np.testing.assert_allclose(exported.scores(sequences[i].numpy()), base[i].numpy(),
+                                       rtol=2e-4, atol=2e-4)
+
+    export_archive(output, validate_export, **weights, strength=np.float32(strength),
+                   labels=list(SYMBOLS), min_span=SYMBOL_MIN_SPAN, step=STEP)
     if full_train:
         print(f"Final epoch {epochs}, 100 guide epochs, strengths (1.0, 0.0, 1.0)", flush=True)
         return
@@ -131,7 +135,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pendigits", type=Path)
     parser.add_argument("uji", type=Path)
-    parser.add_argument("--output", type=Path, default=MODEL)
+    parser.add_argument("--output", type=Path, default=CANDIDATES / MODEL.name,
+                        help="Output NPZ (default: artifacts/candidates/trajectory.npz)")
     parser.add_argument("--full-train", action="store_true")
     parser.add_argument("--epochs", type=int, default=48)
     args = parser.parse_args()
