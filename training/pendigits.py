@@ -1,10 +1,10 @@
 """Read the original UNIPEN trajectories (gzip -dc also reads Unix compress)."""
 
+import subprocess
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from string import digits
-import subprocess
-import zipfile
 
 from recognizer import Strokes
 

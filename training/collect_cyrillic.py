@@ -1,4 +1,4 @@
-"""Collect Russian letters with a mouse using the application's canvas design."""
+"""Collect Cyrillic letters, digits, and signs drawn with a mouse."""
 
 import sys
 from collections import Counter
@@ -10,13 +10,34 @@ if __package__ in (None, ""):
 
 from PySide6.QtCore import QLockFile, QPointF, QProcess, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
 
 from alphabets import CYRILLIC, WRITING_GUIDES
 from recognizer import draw_stroke
-from training.cyrillic_data import (CUSTOM_DIR, LETTERS, ROOT, UNIQUE_LETTERS, Record, custom_writer_id,
-                                    read_records, write_records)
+from training.cyrillic_data import (
+    CUSTOM_DIR,
+    LETTERS,
+    ROOT,
+    UNIQUE_LETTERS,
+    Record,
+    custom_writer_id,
+    read_records,
+    write_records,
+)
 
 PREVIEW_DIR = ROOT / "artifacts" / "cyrillic_preview"
 
@@ -72,7 +93,7 @@ class DrawingCanvas(QWidget):
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             frame = QPainterPath()
-            frame.addRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 12, 12)
+            frame.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
             painter.fillPath(frame, QColor("white"))
             painter.setClipPath(frame)
             painter.setPen(QColor("#d6dfea"))
@@ -85,8 +106,13 @@ class DrawingCanvas(QWidget):
                 painter.drawLine(QPointF(0, upper), QPointF(self.width(), upper))
                 painter.setPen(QPen(QColor("#91a9c5"), 1))
                 painter.drawLine(QPointF(0, baseline), QPointF(self.width(), baseline))
-            pen = QPen(QColor("#17233c"), 4, Qt.PenStyle.SolidLine,
-                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            pen = QPen(
+                QColor("#17233c"),
+                4,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
             painter.setPen(pen)
             for stroke in self.strokes:
                 draw_stroke(painter, stroke)
@@ -160,8 +186,9 @@ class Collector(QWidget):
         for key in ("Space", "Return", "Enter", "Esc", "Backspace"):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setAutoRepeat(False)
-            shortcut.activated.connect(self.save_sample if key in ("Space", "Return", "Enter")
-                                       else self.canvas.clear)
+            shortcut.activated.connect(
+                self.save_sample if key in ("Space", "Return", "Enter") else self.canvas.clear
+            )
             shortcut.setEnabled(False)
         self.update_buttons()
 
@@ -216,14 +243,20 @@ class Collector(QWidget):
         self.canvas.setEnabled(recording and self.target is not None)
         ready = recording and self.target is not None and not self.canvas.active
         strokes = self.canvas.strokes
-        colon_taps = (self.target == ":" and len(strokes) == 2
-                      and all(len(stroke) == 1 for stroke in strokes) and strokes[0] != strokes[1])
-        self.save.setEnabled(ready and bool(strokes)
-                             and (self.target == "." or colon_taps or any(len(s) > 1 for s in strokes)))
+        colon_taps = (
+            self.target == ":"
+            and len(strokes) == 2
+            and all(len(stroke) == 1 for stroke in strokes)
+            and strokes[0] != strokes[1]
+        )
+        self.save.setEnabled(
+            ready and bool(strokes) and (self.target == "." or colon_taps or any(len(s) > 1 for s in strokes))
+        )
         self.clear.setEnabled(recording and bool(strokes))
         self.undo.setEnabled(recording and not strokes and self.last_record_index() is not None)
-        self.preview.setEnabled(recording and bool(self.rows)
-                                and self.process.state() == QProcess.ProcessState.NotRunning)
+        self.preview.setEnabled(
+            recording and bool(self.rows) and self.process.state() == QProcess.ProcessState.NotRunning
+        )
         for shortcut in self.findChildren(QShortcut):
             shortcut.setEnabled(recording)
 
@@ -257,7 +290,11 @@ class Collector(QWidget):
 
     def undo_sample(self):
         index = self.last_record_index()
-        if self.undo.isEnabled() and index is not None and self.commit(self.rows[:index] + self.rows[index+1:]):
+        if (
+            self.undo.isEnabled()
+            and index is not None
+            and self.commit(self.rows[:index] + self.rows[index + 1 :])
+        ):
             self.advance()
             self.canvas.setFocus()
 
@@ -275,8 +312,18 @@ class Collector(QWidget):
         if not self.preview.isEnabled():
             return
         self.status.setText("Формируется превью…")
-        self.process.start(sys.executable, ["-X", "utf8", str(ROOT / "training" / "preview_cyrillic.py"),
-                                           "--custom", str(self.path), "--output", str(PREVIEW_DIR)])
+        self.process.start(
+            sys.executable,
+            [
+                "-X",
+                "utf8",
+                str(ROOT / "training" / "preview_cyrillic.py"),
+                "--custom",
+                str(self.path),
+                "--output",
+                str(PREVIEW_DIR),
+            ],
+        )
         self.update_buttons()
 
     def preview_error(self, error):

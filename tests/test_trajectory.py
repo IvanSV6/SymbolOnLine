@@ -6,10 +6,17 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
-from main import MainWindow
 from hybrid import HybridRecognizer
-from recognizer import Recognizer
-from recognizer import FREE_SYMBOLS, GROUPS, PUNCTUATION, SYMBOLS, WRITING_GUIDES, answer_probabilities
+from main import MainWindow
+from recognizer import (
+    FREE_SYMBOLS,
+    GROUPS,
+    PUNCTUATION,
+    SYMBOLS,
+    WRITING_GUIDES,
+    Recognizer,
+    answer_probabilities,
+)
 from trajectory import TrajectoryRecognizer, trajectory_features
 
 
@@ -20,15 +27,17 @@ class TrajectoryTests(unittest.TestCase):
             width = model.weights["head.weight"].shape[1]
             head = np.zeros(len(FREE_SYMBOLS))
             head[FREE_SYMBOLS.index("Z")] = 10
-            model.weights.update({
-                "free.labels": np.array(list(FREE_SYMBOLS)),
-                "free.head.weight": np.zeros((len(FREE_SYMBOLS), width)),
-                "free.head.bias": head,
-                "free.hidden.weight": np.zeros((1, width)),
-                "free.hidden.bias": np.zeros(1),
-                "free.output.weight": np.zeros((len(FREE_SYMBOLS), 1)),
-                "free.output.bias": np.zeros(len(FREE_SYMBOLS)),
-            })
+            model.weights.update(
+                {
+                    "free.labels": np.array(list(FREE_SYMBOLS)),
+                    "free.head.weight": np.zeros((len(FREE_SYMBOLS), width)),
+                    "free.head.bias": head,
+                    "free.hidden.weight": np.zeros((1, width)),
+                    "free.hidden.bias": np.zeros(1),
+                    "free.output.weight": np.zeros((len(FREE_SYMBOLS), 1)),
+                    "free.output.bias": np.zeros(len(FREE_SYMBOLS)),
+                }
+            )
         strokes = [[(20, 33), (75, 40), (36, 110)]]
         for model in (image, trajectory, HybridRecognizer(image, trajectory)):
             with self.subTest(model=type(model).__name__):
@@ -48,8 +57,9 @@ class TrajectoryTests(unittest.TestCase):
             for guides, weight in ((None, 0.5), (WRITING_GUIDES, 0.4)):
                 result = hybrid.predict_probabilities(strokes, alphabet, guides=guides)
                 self.assertEqual(set(result), set(alphabet))
-                distributions = [m.predict_probabilities(strokes, alphabet, guides=guides)
-                                 for m in (image, trajectory)]
+                distributions = [
+                    m.predict_probabilities(strokes, alphabet, guides=guides) for m in (image, trajectory)
+                ]
                 a, b = [np.array([p[c] for c in alphabet]) for p in distributions]
                 expected = np.exp((1 - weight) * np.log(a) + weight * np.log(b))
                 np.testing.assert_allclose([result[c] for c in alphabet], expected / expected.sum())
@@ -62,8 +72,8 @@ class TrajectoryTests(unittest.TestCase):
         self.assertEqual(rows.shape, (34, 5))
         np.testing.assert_array_equal(np.flatnonzero(rows[:, 4]), [0, 33])
         np.testing.assert_allclose(rows[[0, -1], 2:4], 0)
-        np.testing.assert_allclose(rows[1:33, 3], 1/32)
-        np.testing.assert_allclose(rows[32, :2], [-1/6, 0.5])
+        np.testing.assert_allclose(rows[1:33, 3], 1 / 32)
+        np.testing.assert_allclose(rows[32, :2], [-1 / 6, 0.5])
         reversed_rows = trajectory_features([drawing[0][::-1], drawing[1]])
         self.assertLess(reversed_rows[1, 3], 0)
         for invalid in ([], [[]], [[(0, np.nan)]]):
@@ -91,8 +101,10 @@ class TrajectoryTests(unittest.TestCase):
         window.show()
         canvas = window.canvas
         left = Qt.MouseButton.LeftButton
-        self.assertEqual([window.model.itemText(i) for i in range(window.model.count())],
-                         ["По изображению", "По траектории", "Гибридная"])
+        self.assertEqual(
+            [window.model.itemText(i) for i in range(window.model.count())],
+            ["По изображению", "По траектории", "Гибридная"],
+        )
         self.assertEqual(window.model.currentText(), "По изображению")
         self.assertIsNone(window.trajectory_recognizer)
         QTest.mousePress(canvas, left, pos=QPoint(40, 100))

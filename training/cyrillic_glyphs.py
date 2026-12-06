@@ -2,12 +2,15 @@
 
 Each pair is one (x, y) in hexadecimal grid units. A slash lifts the pen,
 spaces mark corners within a stroke, and ~ interpolates a smooth segment.
-The two forms are block and connected handwriting. The generator also
+The two forms are block and connected handwriting, selected by
+`style == "cursive"` (False selects the first form). The generator also
 produces a semi-print form with rounded corners and different pen habits.
 A None template is generated as a smooth parametric oval.
 """
 
-from alphabets import CYRILLIC_LETTERS as LETTERS
+from alphabets import CYRILLIC_LETTERS
+
+LETTERS = CYRILLIC_LETTERS
 
 GLYPHS = {
     "А": ("1a428a/2868", "~1a25326175 8a/3868"),

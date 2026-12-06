@@ -18,9 +18,9 @@ def parameter(weights, path, key, shape):
     array = weights.get(key)
     if array is None:
         raise ValueError(f"{path}: отсутствует параметр {key}")
-    if (array.ndim != len(shape)
-            or any(size == 0 or (expected is not None and size != expected)
-                   for size, expected in zip(array.shape, shape))):
+    if array.ndim != len(shape) or any(
+        size == 0 or (expected is not None and size != expected) for size, expected in zip(array.shape, shape)
+    ):
         raise ValueError(f"{path}: неверная форма параметра {key}: {array.shape}, ожидается {shape}")
     if array.dtype.kind not in "fiu" or not np.isfinite(array).all():
         raise ValueError(f"{path}: параметр {key} должен содержать конечные действительные числа")
@@ -56,7 +56,12 @@ def validate_guide_branch(weights, path, alphabet, hidden_layer, output_layer):
     parameter(weights, path, "strength", ())
     if "guide_groups" in weights or "group_strengths" in weights:
         groups = weights.get("guide_groups")
-        if (groups is None or groups.ndim != 1 or groups.dtype.kind != "U"
-                or not all(groups) or sorted("".join(groups)) != sorted(alphabet)):
+        if (
+            groups is None
+            or groups.ndim != 1
+            or groups.dtype.kind != "U"
+            or not all(groups)
+            or sorted("".join(groups)) != sorted(alphabet)
+        ):
             raise ValueError(f"{path}: параметр guide_groups должен разделять метки модели на группы")
         parameter(weights, path, "group_strengths", groups.shape)

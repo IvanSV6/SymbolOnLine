@@ -13,9 +13,18 @@ from PySide6.QtWidgets import QApplication, QPushButton
 
 from hybrid import HybridRecognizer
 from main import MainWindow
-from recognizer import (CYRILLIC, CYRILLIC_GROUPS, MODELS_DIR, WRITING_GUIDES, Recognizer,
-                        answer_probabilities, rank_answers, rasterize)
+from recognizer import (
+    CYRILLIC,
+    CYRILLIC_GROUPS,
+    MODELS_DIR,
+    WRITING_GUIDES,
+    Recognizer,
+    answer_probabilities,
+    rank_answers,
+    rasterize,
+)
 from samples import DEMO
+from training.benchmark_cyrillic import predictions
 from training.cyrillic_data import Record, _synthetic_strokes, base_records, custom_records, write_records
 from trajectory import TrajectoryRecognizer, trajectory_features
 
@@ -23,9 +32,20 @@ from trajectory import TrajectoryRecognizer, trajectory_features
 class CyrillicRecognitionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
         cls.image = Recognizer(MODELS_DIR / "cyrillic_symbols.npz")
         cls.gru = TrajectoryRecognizer(MODELS_DIR / "cyrillic_trajectory.npz")
         cls.hybrid = HybridRecognizer(cls.image, cls.gru)
+
+    def test_cyrillic_benchmark_uses_the_hybrid_for_guided_signs(self):
+        tap = Record(".", [[(41, 90)]], "custom:A", "custom", "test", guides=WRITING_GUIDES)
+        signs = CYRILLIC_GROUPS["Знаки"]
+        with patch.object(
+            self.hybrid, "predict_probabilities", wraps=self.hybrid.predict_probabilities
+        ) as predict:
+            results = predictions([tap], self.hybrid, alphabet=signs, guided=True)
+        predict.assert_called_once_with(tap.strokes, signs, guides=WRITING_GUIDES)
+        self.assertEqual(results[self.hybrid.guided_weight], [(".", ".", ".")])
 
     def test_splits_with_custom_train_already_in_base_file(self):
         drawing = [[(10, 10), (40, 50)]]
@@ -37,7 +57,9 @@ class CyrillicRecognitionTests(unittest.TestCase):
             custom_dir = directory / "mouse"
             write_records(custom_dir / "mixed.jsonl", [test, train])
             write_records(directory / "train.jsonl", [base, train])
-            self.assertEqual(base_records("train", directory) + custom_records("train", custom_dir), [base, train])
+            self.assertEqual(
+                base_records("train", directory) + custom_records("train", custom_dir), [base, train]
+            )
             self.assertEqual(custom_records("test", custom_dir), [test])
             write_records(directory / "val.jsonl", [test])
             with self.assertRaises(ValueError):
@@ -92,12 +114,13 @@ class CyrillicRecognitionTests(unittest.TestCase):
         self.assertEqual(len(guided), 92)
         self.assertTrue(all(len(labels) == 1 for labels, _ in guided))
         for upper, lower in pairs:
-            scores = {upper: .26, lower: .26, "0": .48}
-            self.assertEqual(rank_answers(scores, CYRILLIC)[0], ((upper, lower), .52))
+            scores = {upper: 0.26, lower: 0.26, "0": 0.48}
+            self.assertEqual(rank_answers(scores, CYRILLIC)[0], ((upper, lower), 0.52))
         for upper in "ЁВЗТ":
-            scores = {upper: .26, upper.lower(): .25, "0": .49}
-            self.assertEqual(rank_answers(scores, CYRILLIC),
-                             [(("0",), .49), ((upper,), .26), ((upper.lower(),), .25)])
+            scores = {upper: 0.26, upper.lower(): 0.25, "0": 0.49}
+            self.assertEqual(
+                rank_answers(scores, CYRILLIC), [(("0",), 0.49), ((upper,), 0.26), ((upper.lower(),), 0.25)]
+            )
 
     def test_small_digits(self):
         for label, variants in DEMO.items():
@@ -112,11 +135,15 @@ class CyrillicRecognitionTests(unittest.TestCase):
         for upper in "ОСКПЪЫЬ":
             strokes = _synthetic_strokes(upper, "print", (1, 1, 0, 2, 0, False, False), Random(2))
             points = np.concatenate(strokes)
-            for label, height in ((upper, 1.20), (upper.lower(), .50)):
+            for label, height in ((upper, 1.20), (upper.lower(), 0.50)):
                 scale = height * (baseline - top) / np.ptp(points[:, 1])
-                drawing = [[(100 + scale * (x - points[:, 0].min()),
-                             baseline + scale * (y - points[:, 1].max())) for x, y in path]
-                           for path in strokes]
+                drawing = [
+                    [
+                        (100 + scale * (x - points[:, 0].min()), baseline + scale * (y - points[:, 1].max()))
+                        for x, y in path
+                    ]
+                    for path in strokes
+                ]
                 with self.subTest(label=label):
                     scores = self.hybrid.predict_probabilities(drawing, guides=WRITING_GUIDES)
                     self.assertEqual(rank_answers(scores, guides=WRITING_GUIDES)[0][0], (label,))
@@ -130,7 +157,6 @@ class CyrillicRecognitionTests(unittest.TestCase):
                     self.assertEqual(max(scores, key=scores.get), label)
 
     def test_window_language_switch_and_clear(self):
-        app = QApplication.instance() or QApplication([])
         window = MainWindow()
         self.addCleanup(window.close)
         window.show()
@@ -168,12 +194,11 @@ class CyrillicRecognitionTests(unittest.TestCase):
         self.assertEqual(window.result.text(), ".")
         clear = next(button for button in window.findChildren(QPushButton) if button.text() == "Очистить")
         QTest.mouseClick(clear, left)
-        app.processEvents()
+        self.app.processEvents()
         self.assertEqual(window.canvas.strokes, [])
         self.assertEqual(window.result.text(), "—")
 
     def test_window_caches_models_and_restores_groups_per_language(self):
-        app = QApplication.instance() or QApplication([])
         with patch("model_archive.np.load", wraps=np.load) as load:
             window = MainWindow()
             self.addCleanup(window.close)
@@ -191,11 +216,12 @@ class CyrillicRecognitionTests(unittest.TestCase):
                 self.assertEqual(window.group.currentText(), "a–z")
                 window.language.setCurrentIndex(1)
                 self.assertEqual(window.group.currentText(), "Цифры")
-        self.assertEqual(Counter(Path(call.args[0].name).name for call in load.call_args_list),
-                         dict.fromkeys((path.name for path in MODELS_DIR.glob("*.npz")), 1))
+        self.assertEqual(
+            Counter(Path(call.args[0].name).name for call in load.call_args_list),
+            dict.fromkeys((path.name for path in MODELS_DIR.glob("*.npz")), 1),
+        )
 
     def test_window_falls_back_to_cnn_without_a_nested_model_change(self):
-        app = QApplication.instance() or QApplication([])
         window = MainWindow(trajectory_model=MODELS_DIR / "cyrillic_trajectory.npz")
         self.addCleanup(window.close)
         window.canvas.strokes = [[(41, 90)]]
@@ -211,13 +237,16 @@ class CyrillicRecognitionTests(unittest.TestCase):
         self.assertIn("cyrillic_trajectory.npz", window.status.text())
 
     def test_window_recalculates_cyrillic_without_loading_latin_guides(self):
-        app = QApplication.instance() or QApplication([])
         window = MainWindow()
         self.addCleanup(window.close)
         window.language.setCurrentText("Кириллица")
         window.model.setCurrentText("Гибридная")
-        window.canvas.strokes = [[(200 + 23.2 * np.cos(t), 181.15 + 22.05 * np.sin(t))
-                                  for t in np.linspace(-np.pi / 2, 3 * np.pi / 2, 61)]]
+        window.canvas.strokes = [
+            [
+                (200 + 23.2 * np.cos(t), 181.15 + 22.05 * np.sin(t))
+                for t in np.linspace(-np.pi / 2, 3 * np.pi / 2, 61)
+            ]
+        ]
         window.recognize()
         self.assertEqual(window.result.text(), "О/о")
         with patch("recognizer.GUIDE_MODEL", Path("missing-latin-guides.npz")):

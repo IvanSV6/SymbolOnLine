@@ -14,8 +14,14 @@ from PySide6.QtWidgets import QApplication
 
 from recognizer import WRITING_GUIDES, guide_features
 from training.collect_cyrillic import Collector
-from training.cyrillic_data import (Record, _tracked_defect, read_records, synthetic_records,
-                                    validate_partitions, write_records)
+from training.cyrillic_data import (
+    Record,
+    _tracked_defect,
+    read_records,
+    synthetic_records,
+    validate_partitions,
+    write_records,
+)
 from training.cyrillic_guides import place_on_guides
 from training.preview_cyrillic import alphabet_grid, custom_preview
 
@@ -34,14 +40,14 @@ class CyrillicDataTests(unittest.TestCase):
                 points = np.concatenate(row.strokes)
                 left = points[:, 0].min()
                 width, height = np.ptp(points, axis=0)
-                bottom_left = points[points[:, 0] < left + .35 * width, 1].max()
-                bottom_right = points[points[:, 0] > left + .65 * width, 1].max()
-                self.assertGreater(bottom_right - bottom_left, .12 * height)
+                bottom_left = points[points[:, 0] < left + 0.35 * width, 1].max()
+                bottom_right = points[points[:, 0] > left + 0.65 * width, 1].max()
+                self.assertGreater(bottom_right - bottom_left, 0.12 * height)
                 if row.style == "print":
                     base = np.asarray(row.strokes[0])
                     low, high = base.min(axis=0), base.max(axis=0)
-                    baseline = base[base[:, 1] > high[1] - .07 * height]
-                    self.assertGreater(np.ptp(baseline[:, 0]), .8 * (high[0] - low[0]))
+                    baseline = base[base[:, 1] > high[1] - 0.07 * height]
+                    self.assertGreater(np.ptp(baseline[:, 0]), 0.8 * (high[0] - low[0]))
 
     def test_soft_sign_and_yery_have_lower_bowls(self):
         for row in self.samples:
@@ -49,7 +55,7 @@ class CyrillicDataTests(unittest.TestCase):
                 continue
             with self.subTest(label=row.label, writer=row.writer_id):
                 stem, bowl = map(np.asarray, row.strokes[:2])
-                self.assertGreater(bowl[:, 1].min() - stem[:, 1].min(), .4 * np.ptp(stem[:, 1]))
+                self.assertGreater(bowl[:, 1].min() - stem[:, 1].min(), 0.4 * np.ptp(stem[:, 1]))
 
     def test_ge_starts_at_top_and_u_descends_left(self):
         for row in self.samples:
@@ -60,10 +66,10 @@ class CyrillicDataTests(unittest.TestCase):
                 width, height = np.ptp(points, axis=0)
                 if row.label == "У":
                     branch, tail = map(np.asarray, row.strokes)
-                    self.assertGreater(tail[-1, 1] - branch[-1, 1], .23 * height)
-                    self.assertGreater(branch[-1, 0] - tail[-1, 0], .22 * width)
+                    self.assertGreater(tail[-1, 1] - branch[-1, 1], 0.23 * height)
+                    self.assertGreater(branch[-1, 0] - tail[-1, 0], 0.22 * width)
                 else:
-                    self.assertLess(row.strokes[0][0][1] - points[:, 1].min(), .1 * height)
+                    self.assertLess(row.strokes[0][0][1] - points[:, 1].min(), 0.1 * height)
 
     def test_printed_o_is_a_smooth_closed_oval(self):
         for row in self.samples:
@@ -87,10 +93,10 @@ class CyrillicDataTests(unittest.TestCase):
         fragments = [[(x, 45)] for x in range(6)]
         self.assertEqual(_tracked_defect("Е", [body, *fragments]), "избыток микроштрихов")
 
-
     def test_typographic_placement_and_partition_ownership(self):
-        rows = {row.label: row for row in synthetic_records(repeats=1)
-                if row.writer_id == "synthetic:cursive:00"}
+        rows = {
+            row.label: row for row in synthetic_records(repeats=1) if row.writer_id == "synthetic:cursive:00"
+        }
         placed = {label: place_on_guides(rows[label]) for label in "ОоЁЙДЦЩбвёдруфцщз',-"}
         features = {label: guide_features(row.strokes, row.guides) for label, row in placed.items()}
         self.assertGreater(features["О"][0], features["о"][0])
@@ -181,7 +187,7 @@ class CollectorTests(unittest.TestCase):
         QTest.mouseRelease(canvas, left, pos=bottom)
         self.assertTrue(window.save.isEnabled())
         window.save_sample()
-        row, = read_records(window.path)
+        (row,) = read_records(window.path)
         self.assertEqual(row.label, ":")
         self.assertEqual(row.strokes, [[(100, 150)], [(100, 180)]])
 
@@ -212,8 +218,10 @@ class CollectorTests(unittest.TestCase):
 
     def test_preview_renders_digits_signs_and_empty_grid(self):
         source = self.directory / "records.jsonl"
-        records = [Record("7", [[(10, 10), (30, 10), (15, 40)]], "custom:A", "custom", "test"),
-                   Record(":", [[(20, 20)], [(20, 40)]], "custom:A", "custom", "test")]
+        records = [
+            Record("7", [[(10, 10), (30, 10), (15, 40)]], "custom:A", "custom", "test"),
+            Record(":", [[(20, 20)], [(20, 40)]], "custom:A", "custom", "test"),
+        ]
         write_records(source, records)
         preview = self.directory / "preview.png"
         with patch("training.preview_cyrillic.alphabet_grid", wraps=alphabet_grid) as render:

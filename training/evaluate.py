@@ -1,34 +1,44 @@
 """Evaluate current classifiers, or compare the historical $P baseline on Pendigits."""
+
 import argparse
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from string import digits
 from types import ModuleType
 
 import numpy as np
 
-from recognizer import Recognizer, SYMBOLS
+from alphabets import SYMBOLS
+from recognizer import Recognizer
 from samples import DEMO
 from training import pendigits, uji
 from training.benchmark_handwriting import benchmark, load_samples, print_results
+
 
 def baseline():
     source = subprocess.check_output(["git", "show", "9acb4ab:recognizer.py"])
     old = ModuleType("baseline")
     exec(compile(source, "9acb4ab:recognizer.py", "exec"), old.__dict__)
     model = old.Recognizer()
-    model.templates = [(label, old.normalize(strokes))
-                       for label, variants in DEMO.items() for strokes in variants]
+    model.templates = [
+        (label, old.normalize(strokes)) for label, variants in DEMO.items() for strokes in variants
+    ]
     return model
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    parser.add_argument("--compare-models", action="store_true", help="Compare all classifiers on UJI test writers")
+    parser.add_argument(
+        "--compare-models", action="store_true", help="Compare all classifiers on UJI test writers"
+    )
     parser.add_argument("--baseline", action="store_true")
-    parser.add_argument("--uji", action="store_true", help="Evaluate all supported ASCII characters on UJI test writers")
-    parser.add_argument("--compare-guides", action="store_true", help="Compare free and guided writing on UJI test writers")
+    parser.add_argument(
+        "--uji", action="store_true", help="Evaluate all supported ASCII characters on UJI test writers"
+    )
+    parser.add_argument(
+        "--compare-guides", action="store_true", help="Compare free and guided writing on UJI test writers"
+    )
     parser.add_argument("--pendigits", type=Path, help="Include Pendigits in the UJI report")
     args = parser.parse_args()
     if args.compare_models or args.uji or args.compare_guides:
@@ -37,8 +47,13 @@ def main():
         if args.pendigits:
             samples = load_samples(args.archive, args.pendigits)
         else:
-            samples = {"UJI": [(label, strokes) for label, strokes in uji.records(args.archive, "tst")
-                               if label in SYMBOLS]}
+            samples = {
+                "UJI": [
+                    (label, strokes)
+                    for label, strokes in uji.records(args.archive, "tst")
+                    if label in SYMBOLS
+                ]
+            }
         if not samples or any(not rows for rows in samples.values()):
             parser.error(f"{args.archive}: тестовая выборка пуста")
         models = None if args.compare_models else [("Изображение", Recognizer())]

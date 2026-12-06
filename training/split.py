@@ -1,4 +1,5 @@
 """Shared writer holdout within each corpus's official training partition."""
+
 from random import Random
 
 from training import pendigits, uji
@@ -13,8 +14,9 @@ def split_by_writer(rows, *, last_writers=0):
         raise ValueError("Для обучения и валидации нужны записи как минимум двух авторов")
     if not 0 <= last_writers < len(writers):
         raise ValueError("Число авторов валидации должно быть меньше общего числа авторов")
-    held_out = set(writers[-last_writers:] if last_writers else
-                   Random(189).sample(writers, max(1, len(writers) // 5)))
+    held_out = set(
+        writers[-last_writers:] if last_writers else Random(189).sample(writers, max(1, len(writers) // 5))
+    )
     fit, validation = [], []
     for row in rows:
         (validation if row[0] in held_out else fit).append(row)

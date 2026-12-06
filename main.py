@@ -3,18 +3,27 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPaintEvent, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPaintEvent, QPen
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
 )
 
+from alphabets import CYRILLIC, CYRILLIC_GROUPS, LATIN_GROUPS, SYMBOLS, WRITING_GUIDES
 from hybrid import HybridRecognizer
-from recognizer import (CYRILLIC, CYRILLIC_GROUPS, LATIN_GROUPS, MODELS_DIR, MODEL as SYMBOLS_MODEL,
-                        SYMBOLS, WRITING_GUIDES, Point, Recognizer,
-                        answer_probabilities, draw_stroke, rank_answers)
-from trajectory import MODEL as TRAJECTORY_MODEL, TrajectoryRecognizer
-
+from recognizer import MODEL as SYMBOLS_MODEL
+from recognizer import MODELS_DIR, Point, RankedAnswers, Recognizer, draw_stroke, recognize_answers
+from trajectory import MODEL as TRAJECTORY_MODEL
+from trajectory import TrajectoryRecognizer
 
 WORKSPACE_STYLE = """
 QWidget#workspace { background: #f5f7fa; }
@@ -27,7 +36,7 @@ QWidget#result-panel {
 QWidget#probability-panel { background: white; border: 1px solid #d6dee9; border-radius: 12px; }
 QLabel#result-label, QLabel#probability-label { color: #3d4e70; font-weight: 600; }
 QLabel#probability-label { font-size: 15px; padding-bottom: 4px; }
-QLabel#probability-digit {
+QLabel#probability-symbol {
     background: #edf2ff; color: #264fc9; border-radius: 6px;
     min-width: 26px; padding: 2px 0; font-size: 16px; font-weight: 600;
 }
@@ -188,9 +197,22 @@ class MainWindow(QWidget):
         actions.addStretch()
         drawing.addLayout(actions)
 
+        body.addLayout(self._result_sidebar())
+
+        self.recognize_button.clicked.connect(self.recognize)
+        clear.clicked.connect(self.canvas.clear)
+        self.canvas.changed.connect(self.reset_result)
+        self.group.currentIndexChanged.connect(self.recognition_options_changed)
+        self.model.currentIndexChanged.connect(self.change_model)
+        self.guide_toggle.toggled.connect(self.toggle_guides)
+        self.language.currentIndexChanged.connect(self.change_language)
+
+        self.reset_result()
+        self.resize(800, 535)
+
+    def _result_sidebar(self) -> QVBoxLayout:
         sidebar = QVBoxLayout()
         sidebar.setSpacing(10)
-        body.addLayout(sidebar)
         panel = QWidget()
         panel.setObjectName("result-panel")
         panel.setMinimumWidth(168)
@@ -235,17 +257,7 @@ class MainWindow(QWidget):
         self.status.setWordWrap(True)
         sidebar.addWidget(self.status)
         sidebar.addStretch()
-
-        self.recognize_button.clicked.connect(self.recognize)
-        clear.clicked.connect(self.canvas.clear)
-        self.canvas.changed.connect(self.reset_result)
-        self.group.currentIndexChanged.connect(self.recognition_options_changed)
-        self.model.currentIndexChanged.connect(self.change_model)
-        self.guide_toggle.toggled.connect(self.toggle_guides)
-        self.language.currentIndexChanged.connect(self.change_language)
-
-        self.reset_result()
-        self.resize(800, 535)
+        return sidebar
 
     def reset_result(self) -> None:
         self.recognize_button.setEnabled(not self.canvas.active)
@@ -321,25 +333,28 @@ class MainWindow(QWidget):
             recognizer = models[self.model.currentIndex()]
             alphabet = self.group.currentData()
             guides = self.canvas.guides
-            probabilities = answer_probabilities(recognizer, self.canvas.strokes, alphabet, guides=guides)
+            _, ranked = recognize_answers(recognizer, self.canvas.strokes, alphabet, guides=guides)
         except (ValueError, OSError) as error:
             self.reset_result()
             self.status.setText(str(error))
             return
         self.status.clear()
-        ranked = [("/".join(labels), probability) for labels, probability in
-                  rank_answers(probabilities, alphabet, guides=guides, strokes=self.canvas.strokes)]
-        self.result.setText(ranked[0][0])
+        self.result.setText("/".join(ranked[0][0]))
+        self._show_probabilities(ranked)
+        self.canvas.clear_on_next_stroke = True
+
+    def _show_probabilities(self, ranked: RankedAnswers) -> None:
         for symbol, value in self.probability_rows.values():
             symbol.hide()
             value.hide()
-        for row, (label, probability) in enumerate(ranked):
+        for row, (labels, probability) in enumerate(ranked):
             if probability <= 0.01:
                 break
+            label = "/".join(labels)
             if label not in self.probability_rows:
                 symbol = QLabel(label)
                 symbol.setTextFormat(Qt.TextFormat.PlainText)
-                symbol.setObjectName("probability-digit")
+                symbol.setObjectName("probability-symbol")
                 symbol.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 value = QLabel()
                 value.setObjectName("probability-value")
@@ -356,7 +371,6 @@ class MainWindow(QWidget):
         self.probability_scroll.setFixedHeight(min(self.probability_grid.sizeHint().height(), 220))
         self.probability_scroll.verticalScrollBar().setValue(0)
         self.probability_panel.show()
-        self.canvas.clear_on_next_stroke = True
 
 
 def main() -> int:

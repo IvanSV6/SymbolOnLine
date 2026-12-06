@@ -13,14 +13,24 @@ from zipfile import ZipFile
 import numpy as np
 
 from hybrid import HybridRecognizer, combine
-from recognizer import (CYRILLIC, CYRILLIC_GUIDE_MODEL, FREE_SYMBOLS, GUIDE_MODEL, MODEL, SYMBOLS,
-                        Recognizer, guide_features, load_guide_weights)
+from recognizer import (
+    CYRILLIC,
+    CYRILLIC_GUIDE_MODEL,
+    FREE_SYMBOLS,
+    GUIDE_MODEL,
+    MODEL,
+    SYMBOLS,
+    Recognizer,
+    guide_features,
+    load_guide_weights,
+)
 from training import evaluate, pendigits, uji
 from training.cyrillic_data import Record, read_records, write_records
 from training.cyrillic_guides import load_partitions
 from training.model_export import export_archive, export_pair
 from training.split import split_by_writer
-from trajectory import MODEL as GRU_MODEL, TrajectoryRecognizer, trajectory_features
+from trajectory import MODEL as GRU_MODEL
+from trajectory import TrajectoryRecognizer, trajectory_features
 
 
 class ValidationTests(unittest.TestCase):
@@ -40,7 +50,12 @@ class ValidationTests(unittest.TestCase):
             (GRU_MODEL, TrajectoryRecognizer, "step", np.array(0.0)),
             (GRU_MODEL, TrajectoryRecognizer, "guided_weight", np.array(np.inf)),
             (GUIDE_MODEL, lambda path: load_guide_weights(path, SYMBOLS), "strength", None),
-            (GUIDE_MODEL, lambda path: load_guide_weights(path, SYMBOLS), "output.weight", np.zeros((24, 78))),
+            (
+                GUIDE_MODEL,
+                lambda path: load_guide_weights(path, SYMBOLS),
+                "output.weight",
+                np.zeros((24, 78)),
+            ),
             (CYRILLIC_GUIDE_MODEL, lambda path: load_guide_weights(path, CYRILLIC), "labels", None),
             (CYRILLIC_GUIDE_MODEL, lambda path: load_guide_weights(path, CYRILLIC), "group_strengths", None),
         )
@@ -87,15 +102,17 @@ class ValidationTests(unittest.TestCase):
                 weights = dict(archive)
                 classes = len(FREE_SYMBOLS)
                 inputs = weights["head.weight"].shape[1]
-                weights.update({
-                    "free.labels": list(FREE_SYMBOLS),
-                    "free.head.weight": np.zeros((classes, inputs), dtype=np.float32),
-                    "free.head.bias": np.zeros(classes, dtype=np.float32),
-                    "free.hidden.weight": np.zeros((1, inputs), dtype=np.float32),
-                    "free.hidden.bias": np.zeros(1, dtype=np.float32),
-                    "free.output.weight": np.zeros((classes, 1), dtype=np.float32),
-                    "free.output.bias": np.zeros(classes, dtype=np.float32),
-                })
+                weights.update(
+                    {
+                        "free.labels": list(FREE_SYMBOLS),
+                        "free.head.weight": np.zeros((classes, inputs), dtype=np.float32),
+                        "free.head.bias": np.zeros(classes, dtype=np.float32),
+                        "free.hidden.weight": np.zeros((1, inputs), dtype=np.float32),
+                        "free.hidden.bias": np.zeros(1, dtype=np.float32),
+                        "free.output.weight": np.zeros((classes, 1), dtype=np.float32),
+                        "free.output.bias": np.zeros(classes, dtype=np.float32),
+                    }
+                )
                 path = self.directory / source.name
                 np.savez_compressed(path, **weights)
                 model = load(path)
@@ -113,8 +130,10 @@ class ValidationTests(unittest.TestCase):
             load_guide_weights(guide_candidate, CYRILLIC)
             TrajectoryRecognizer(gru_candidate)
 
-        with (np.load(CYRILLIC_GUIDE_MODEL, allow_pickle=False) as guide_weights,
-              np.load(GRU_MODEL.with_name("cyrillic_trajectory.npz"), allow_pickle=False) as gru_weights):
+        with (
+            np.load(CYRILLIC_GUIDE_MODEL, allow_pickle=False) as guide_weights,
+            np.load(GRU_MODEL.with_name("cyrillic_trajectory.npz"), allow_pickle=False) as gru_weights,
+        ):
             guides, gru = dict(guide_weights), dict(gru_weights)
         with self.assertRaisesRegex(ValueError, "guided_weight"):
             export_pair((trajectory, {**gru, "guided_weight": -1}), (image, guides), verify_staging)
@@ -125,8 +144,10 @@ class ValidationTests(unittest.TestCase):
                 raise PermissionError("locked guide archive")
             return replace_file(source, destination)
 
-        with (patch("training.model_export.os.replace", side_effect=fail_second_replace),
-              self.assertRaisesRegex(PermissionError, "locked guide archive")):
+        with (
+            patch("training.model_export.os.replace", side_effect=fail_second_replace),
+            self.assertRaisesRegex(PermissionError, "locked guide archive"),
+        ):
             export_pair((trajectory, gru), (image, guides), verify_staging)
         self.assertEqual({path: path.read_bytes() for path in before}, before)
         self.assertCountEqual(self.directory.iterdir(), before.keys())
@@ -160,8 +181,9 @@ class ValidationTests(unittest.TestCase):
 
     def test_jsonl_errors_include_path_line_and_cause(self):
         path = self.directory / "rows.jsonl"
-        row = dict(label=":", strokes=[[[10, 10]], [[10, 30]]], writer_id="writer",
-                   split="train", source="custom")
+        row = dict(
+            label=":", strokes=[[[10, 10]], [[10, 30]]], writer_id="writer", split="train", source="custom"
+        )
         first = json.dumps(row).encode("utf-8")
         malformed = (
             (b"{", "Expecting"),
@@ -178,8 +200,10 @@ class ValidationTests(unittest.TestCase):
     def test_training_partitions_warn_on_missing_custom_and_reject_writer_overlap(self):
         strokes = [[(10, 10), (15, 20)]]
         for split in ("train", "val", "test"):
-            write_records(self.directory / f"{split}.jsonl",
-                          [Record("И", strokes, f"writer:{split}", "synthetic", split)])
+            write_records(
+                self.directory / f"{split}.jsonl",
+                [Record("И", strokes, f"writer:{split}", "synthetic", split)],
+            )
         custom = self.directory / "custom"
         with self.assertWarnsRegex(UserWarning, "custom.*отсутствует"):
             load_partitions(self.directory, custom)
@@ -189,9 +213,11 @@ class ValidationTests(unittest.TestCase):
 
     def test_uji_reports_odd_coordinates_and_truncated_stroke(self):
         path = self.directory / "uji.zip"
-        for body, reason in (("  POINTS 2 # 10 20 30\n", ":3: нечётное"),
-                             ("  POINTS 2 # 10 20\n", ":3: число координат"),
-                             ("", ":3: неожиданное окончание")):
+        for body, reason in (
+            ("  POINTS 2 # 10 20 30\n", ":3: нечётное"),
+            ("  POINTS 2 # 10 20\n", ":3: число координат"),
+            ("", ":3: неожиданное окончание"),
+        ):
             with self.subTest(body=body):
                 with ZipFile(path, "w") as archive:
                     archive.writestr("ujipenchars2.txt", "WORD A trn_UJI_W01-01\n  NUMSTROKES 1\n" + body)
@@ -201,8 +227,10 @@ class ValidationTests(unittest.TestCase):
     def test_pendigits_reports_unfinished_segment_and_coordinates_outside_stroke(self):
         path = self.directory / "pen.zip"
         prefix = b'.SEGMENT DIGIT 0 ? "7"\n.COMMENT 7 12 224\n'
-        for body, reason in ((b".PEN_DOWN\n10 20\n", ":5: незавершённый"),
-                             (b"10 20\n", ":3: координаты вне штриха")):
+        for body, reason in (
+            (b".PEN_DOWN\n10 20\n", ":5: незавершённый"),
+            (b"10 20\n", ":3: координаты вне штриха"),
+        ):
             with self.subTest(body=body):
                 with ZipFile(path, "w") as archive:
                     archive.writestr("pendigits-orig.tra.Z", gzip.compress(prefix + body))
@@ -219,11 +247,13 @@ class ValidationTests(unittest.TestCase):
     def test_evaluate_rejects_empty_corpora_before_computing_metrics(self):
         for flags in ([], ["--baseline"], ["--uji"]):
             with self.subTest(flags=flags), patch.object(sys, "argv", ["evaluate", "empty.zip", *flags]):
-                with (patch("training.evaluate.uji.records", return_value=[]),
-                      patch("training.evaluate.pendigits.records", return_value=[]),
-                      patch("training.evaluate.pendigits.canvas_records", return_value=[]),
-                      contextlib.redirect_stderr(io.StringIO()) as stderr,
-                      self.assertRaises(SystemExit) as error):
+                with (
+                    patch("training.evaluate.uji.records", return_value=[]),
+                    patch("training.evaluate.pendigits.records", return_value=[]),
+                    patch("training.evaluate.pendigits.canvas_records", return_value=[]),
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                    self.assertRaises(SystemExit) as error,
+                ):
                     evaluate.main()
                 self.assertEqual(error.exception.code, 2)
                 self.assertIn("empty.zip: тестовая выборка пуста", stderr.getvalue())

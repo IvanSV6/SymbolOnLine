@@ -1,4 +1,5 @@
 """Fit a positional logit correction on 32 UJI writers and select its strength on eight others."""
+
 import argparse
 from collections import Counter
 from pathlib import Path
@@ -7,8 +8,16 @@ import numpy as np
 import torch
 from torch import nn
 
-from recognizer import (GUIDE_MODEL, MODEL, SYMBOL_MIN_SPAN, SYMBOLS, WRITING_GUIDES, Recognizer,
-                        guide_features, load_guide_weights, rasterize)
+from alphabets import SYMBOLS, WRITING_GUIDES
+from recognizer import (
+    GUIDE_MODEL,
+    MODEL,
+    SYMBOL_MIN_SPAN,
+    Recognizer,
+    guide_features,
+    load_guide_weights,
+    rasterize,
+)
 from training.model_export import CANDIDATES, export_archive
 from training.split import split_uji
 
@@ -41,8 +50,6 @@ def select_strengths(model, weights, validation, *, grouped=False):
             shape_scores[key] = score_image(image, network_weights)
         return shape_scores[key]
 
-    model._scores = cached_scores
-
     def measure(strengths):
         if strengths not in cache:
             model.guide_weights = fixed_strengths(weights, labels, strengths)
@@ -55,7 +62,19 @@ def select_strengths(model, weights, validation, *, grouped=False):
             print(f"Validation {strengths}: {correct.total()}/{len(validation)} {details}", flush=True)
         return cache[strengths]
 
-    baseline = measure((0., 0., 0.))
+    attributes = ("_scores", "guide_weights")
+    original = {name: vars(model)[name] for name in attributes if name in vars(model)}
+    try:
+        model._scores = cached_scores
+        return _select_strengths(grid, measure, weights, labels, grouped)
+    finally:
+        for name in attributes:
+            vars(model).pop(name, None)
+        vars(model).update(original)
+
+
+def _select_strengths(grid, measure, weights, labels, grouped):
+    baseline = measure((0.0, 0.0, 0.0))
     global_options = [(strength,) * 3 for strength in grid]
     best_global = max(global_options, key=lambda strengths: measure(strengths).total())
     if not grouped:
@@ -72,7 +91,7 @@ def select_strengths(model, weights, validation, *, grouped=False):
     for _ in range(2):
         previous = selected
         for group in range(3):
-            options = [selected[:group] + (strength,) + selected[group + 1:] for strength in grid]
+            options = [selected[:group] + (strength,) + selected[group + 1 :] for strength in grid]
             selected = max([selected, *options], key=rank)
         if previous == selected:
             break
@@ -80,8 +99,7 @@ def select_strengths(model, weights, validation, *, grouped=False):
     return fixed_strengths(weights, labels, selected), selected
 
 
-def train(archive: Path, output: Path, *, symbols_model=MODEL, grouped=False,
-          full_train=False, epochs=100):
+def train(archive: Path, output: Path, *, symbols_model=MODEL, grouped=False, full_train=False, epochs=100):
     torch.manual_seed(189)
     torch.set_num_threads(2)
     model = Recognizer(symbols_model)
@@ -94,9 +112,11 @@ def train(archive: Path, output: Path, *, symbols_model=MODEL, grouped=False,
     x = torch.from_numpy(np.stack([guide_features(s, WRITING_GUIDES) for _, s in train_rows]))
     y = torch.tensor([labels.index(label) for label, _ in train_rows])
     # Cache frozen shape logits once. Only the small correction is differentiated.
-    scores = torch.from_numpy(np.stack([
-        model._scores(rasterize(s, min_span=SYMBOL_MIN_SPAN), model.weights) for _, s in train_rows
-    ]))
+    scores = torch.from_numpy(
+        np.stack(
+            [model._scores(rasterize(s, min_span=SYMBOL_MIN_SPAN), model.weights) for _, s in train_rows]
+        )
+    )
     branch = nn.Sequential()
     branch.add_module("hidden", nn.Linear(2, 24))
     branch.add_module("relu", nn.ReLU())
@@ -127,8 +147,12 @@ def train(archive: Path, output: Path, *, symbols_model=MODEL, grouped=False,
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("uji", type=Path)
-    parser.add_argument("--output", type=Path, default=CANDIDATES / GUIDE_MODEL.name,
-                        help="Output NPZ (default: artifacts/candidates/guides.npz)")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=CANDIDATES / GUIDE_MODEL.name,
+        help="Output NPZ (default: artifacts/candidates/guides.npz)",
+    )
     parser.add_argument("--symbols-model", type=Path, default=MODEL)
     parser.add_argument("--group-strengths", action="store_true")
     parser.add_argument("--full-train", action="store_true")
@@ -136,5 +160,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.epochs < 1:
         parser.error("--epochs must be positive")
-    train(args.uji, args.output, symbols_model=args.symbols_model, grouped=args.group_strengths,
-          full_train=args.full_train, epochs=args.epochs)
+    train(
+        args.uji,
+        args.output,
+        symbols_model=args.symbols_model,
+        grouped=args.group_strengths,
+        full_train=args.full_train,
+        epochs=args.epochs,
+    )

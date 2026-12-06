@@ -8,9 +8,22 @@ from PySide6.QtWidgets import QApplication, QPushButton
 
 from hybrid import HybridRecognizer
 from main import MainWindow
-from recognizer import (CYRILLIC, CYRILLIC_GROUPS, GROUPS, LATIN_GROUPS, SYMBOLS, WRITING_GUIDES, Recognizer,
-                        answer_probabilities, guide_features, rank_answers, rasterize)
+from recognizer import (
+    CYRILLIC,
+    CYRILLIC_GROUPS,
+    GROUPS,
+    LATIN_GROUPS,
+    SYMBOLS,
+    WRITING_GUIDES,
+    Recognizer,
+    answer_probabilities,
+    guide_features,
+    rank_answers,
+    rasterize,
+    recognize_answers,
+)
 from samples import DEMO
+from training.benchmark_handwriting import benchmark
 from trajectory import TrajectoryRecognizer
 
 
@@ -25,8 +38,9 @@ class RecognitionTests(unittest.TestCase):
             for strokes in variants:
                 with self.subTest(label=label, strokes=strokes):
                     self.assertEqual(self.model.predict(strokes, GROUPS["Цифры"]), label)
-                    transformed = [[(2*x + 11, 2*y - 25) for x, y in reversed(path)]
-                                   for path in reversed(strokes)]
+                    transformed = [
+                        [(2 * x + 11, 2 * y - 25) for x, y in reversed(path)] for path in reversed(strokes)
+                    ]
                     self.assertEqual(self.model.predict(transformed, GROUPS["Цифры"]), label)
                     np.testing.assert_array_equal(rasterize(strokes), rasterize(transformed))
 
@@ -40,8 +54,10 @@ class RecognitionTests(unittest.TestCase):
         strokes = [[(15, upper), (50, baseline)], [(20, 160), (40, 160)]]
         np.testing.assert_allclose(guide_features(strokes, WRITING_GUIDES), [1, 0])
         digits = GROUPS["Цифры"]
-        self.assertEqual(self.model.predict_probabilities(strokes, digits),
-                         self.model.predict_probabilities(strokes, digits, guides=WRITING_GUIDES))
+        self.assertEqual(
+            self.model.predict_probabilities(strokes, digits),
+            self.model.predict_probabilities(strokes, digits, guides=WRITING_GUIDES),
+        )
         for alphabet in (SYMBOLS, GROUPS["Знаки"]):
             for y in (10, baseline, 330):
                 self.assertEqual(self.model.predict([[(80, y)]], alphabet, guides=WRITING_GUIDES), ".")
@@ -96,7 +112,7 @@ class RecognitionTests(unittest.TestCase):
     def test_automatic_digit_scores_match_digit_mode(self):
         digits = GROUPS["Цифры"]
         for scale in (3, 10):
-            strokes = [[(scale*x, scale*y) for x, y in stroke] for stroke in DEMO["7"][1]]
+            strokes = [[(scale * x, scale * y) for x, y in stroke] for stroke in DEMO["7"][1]]
             restricted = self.model.predict_probabilities(strokes, digits)
             for guides in (None, WRITING_GUIDES):
                 with self.subTest(scale=scale, guides=guides):
@@ -161,6 +177,7 @@ class RecognitionTests(unittest.TestCase):
 
     def test_window_recognize_and_clear(self):
         window = MainWindow()
+        self.addCleanup(window.close)
         window.show()
         window.group.setCurrentText("Цифры")
         canvas = window.canvas
@@ -185,15 +202,13 @@ class RecognitionTests(unittest.TestCase):
             self.assertTrue(value.isVisible())
             shown = value.text().removesuffix(" %").replace(",", ".")
             self.assertAlmostEqual(float(shown), 100 * probability, delta=0.005)
-        clear = next(button for button in window.findChildren(QPushButton)
-                     if button.text() == "Очистить")
+        clear = next(button for button in window.findChildren(QPushButton) if button.text() == "Очистить")
         QTest.mouseClick(clear, Qt.MouseButton.LeftButton)
         self.assertEqual(canvas.strokes, [])
         self.assertEqual(window.result.text(), "—")
         self.assertTrue(window.probability_panel.isHidden())
         QTest.mouseClick(recognize, Qt.MouseButton.LeftButton)
         self.assertEqual(window.status.text(), "Нарисуйте символ")
-        window.close()
 
     def test_click_is_a_period_in_window(self):
         window = MainWindow()
@@ -215,7 +230,7 @@ class RecognitionTests(unittest.TestCase):
         QTest.mousePress(canvas, left, pos=start)
         QTest.mouseMove(canvas, end)
         self.assertFalse(window.recognize_button.isEnabled())
-        with patch("main.answer_probabilities", wraps=answer_probabilities) as predict:
+        with patch("main.recognize_answers", wraps=recognize_answers) as predict:
             window.recognize_button.click()
             window.recognize()
             predict.assert_not_called()
@@ -236,7 +251,7 @@ class RecognitionTests(unittest.TestCase):
         QTest.mousePress(canvas, left, pos=QPoint(80, 80))
         clear.click()
         self.assertFalse(window.recognize_button.isEnabled())
-        with patch("main.answer_probabilities", wraps=answer_probabilities) as predict:
+        with patch("main.recognize_answers", wraps=recognize_answers) as predict:
             window.recognize()
             predict.assert_not_called()
         QTest.mouseMove(canvas, QPoint(80, 130))
@@ -307,9 +322,10 @@ class RecognitionTests(unittest.TestCase):
         self.assertEqual(rank_answers(scores, strokes=printed)[0][0], ("h",))
         ascender = [(80, 85), (80, 200)]
         for strokes in (
-                [ascender, [(80, 154), (125, 145)], [(80, 154), (130, 193)]],
-                [ascender, [(80, 154), (125, 130), (143, 137), (141, 150), (119, 157), (80, 154), (145, 197)]],
-                [ascender, [(146, 133), (80, 154), (135, 191), (146, 200), (157, 186), (163, 180)]]):
+            [ascender, [(80, 154), (125, 145)], [(80, 154), (130, 193)]],
+            [ascender, [(80, 154), (125, 130), (143, 137), (141, 150), (119, 157), (80, 154), (145, 197)]],
+            [ascender, [(146, 133), (80, 154), (135, 191), (146, 200), (157, 186), (163, 180)]],
+        ):
             with self.subTest(strokes=strokes):
                 scores = answer_probabilities(hybrid, strokes)
                 self.assertEqual(rank_answers(scores, strokes=strokes)[0][0], ("k",))
@@ -333,6 +349,17 @@ class RecognitionTests(unittest.TestCase):
                     scores = {winner: 0.6, other: 0.4}
                     self.assertEqual(rank_answers(scores, alphabet, strokes=drawing)[0], ((winner,), 0.6))
 
+    def test_latin_benchmark_counts_both_aliases_in_the_letters_group(self):
+        drawing = [[(80, 100), (80, 200)], [(80, 154), (175, 100)], [(80, 154), (175, 200)]]
+        hybrid = HybridRecognizer(self.model, TrajectoryRecognizer())
+        results = benchmark({"Тест": [("K", drawing), ("k", drawing)]}, models=[("Гибрид", hybrid)])
+        key = ("Тест", "Гибрид", "без линий")
+        self.assertEqual(results.matrices[(*key, "Точный")].trace(), 1)
+        self.assertEqual(results.matrices[(*key, "Буквы")].trace(), 2)
+        np.testing.assert_array_equal(
+            results.matrices[(*key, "Как в окне")], results.matrices[(*key, "Все символы")]
+        )
+
     def test_cyrillic_k_and_o_pairs_keep_their_free_writing_scores(self):
         strokes = [[(0, 0), (0, 100)], [(0, 54), (40, 45)], [(0, 54), (45, 93)]]
         for alphabet in (CYRILLIC, CYRILLIC_GROUPS["Буквы"]):
@@ -340,9 +367,12 @@ class RecognitionTests(unittest.TestCase):
                 with self.subTest(alphabet=alphabet, pair=upper + lower):
                     other = "0" if alphabet == CYRILLIC else "А"
                     scores = {upper: 0.26, lower: 0.26, other: 0.48}
-                    self.assertEqual(rank_answers(scores, alphabet, strokes=strokes)[0], ((upper, lower), 0.52))
-                    self.assertEqual(rank_answers(scores, alphabet, guides=WRITING_GUIDES, strokes=strokes)[0][0],
-                                     (other,))
+                    self.assertEqual(
+                        rank_answers(scores, alphabet, strokes=strokes)[0], ((upper, lower), 0.52)
+                    )
+                    self.assertEqual(
+                        rank_answers(scores, alphabet, guides=WRITING_GUIDES, strokes=strokes)[0][0], (other,)
+                    )
 
     def test_window_recalculates_double_answer_when_guides_or_group_change(self):
         window = MainWindow()
@@ -393,6 +423,7 @@ class RecognitionTests(unittest.TestCase):
 
     def test_probability_cutoff_before_rounding(self):
         window = MainWindow()
+        self.addCleanup(window.close)
         window.show()
         probabilities = dict.fromkeys("0123456789", 0.0)
         probabilities.update({"0": 0.01, "1": 0.01001, "2": 0.00999, "3": 0.97})
@@ -405,4 +436,3 @@ class RecognitionTests(unittest.TestCase):
         self.assertEqual(result_panel.y(), window.canvas.y())
         self.assertGreater(window.probability_panel.y(), result_panel.geometry().bottom())
         self.assertEqual(window.result.text(), "3")
-        window.close()

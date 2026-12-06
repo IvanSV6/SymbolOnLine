@@ -1,4 +1,4 @@
-"""Build writer-disjoint stroke datasets for the Russian alphabet (66 letters)."""
+"""Build writer-disjoint stroke datasets for the 92 Cyrillic model classes."""
 
 import argparse
 import csv
@@ -24,6 +24,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
 from alphabets import CYRILLIC as CLASSES
+from alphabets import PUNCTUATION
 from training.cyrillic_glyphs import GLYPHS, LETTERS, SEMI_PRINT
 
 UJI_LETTERS = dict(zip("АВЕКМНОРСТХаекорсух", "ABEKMHOPCTXaekopcyx", strict=True))
@@ -73,11 +74,18 @@ def read_records(path: Path) -> Iterable[Record]:
                 if not isinstance(row.source, str) or not row.source.strip():
                     raise ValueError("пустой или некорректный источник")
                 strokes = row.strokes
-                if (not isinstance(strokes, list) or not strokes
-                        or any(not isinstance(stroke, list) or not stroke for stroke in strokes)
-                        or any(not isinstance(point, list) or len(point) != 2
-                               or any(type(value) not in (int, float) or not isfinite(value) for value in point)
-                               for stroke in strokes for point in stroke)):
+                if (
+                    not isinstance(strokes, list)
+                    or not strokes
+                    or any(not isinstance(stroke, list) or not stroke for stroke in strokes)
+                    or any(
+                        not isinstance(point, list)
+                        or len(point) != 2
+                        or any(type(value) not in (int, float) or not isfinite(value) for value in point)
+                        for stroke in strokes
+                        for point in stroke
+                    )
+                ):
                     raise ValueError("некорректные координаты штрихов")
                 row = replace(row, strokes=[[tuple(point) for point in stroke] for stroke in strokes])
             except (TypeError, ValueError, OverflowError) as error:
@@ -96,15 +104,17 @@ def base_records(split, directory=DATA_DIR):
 
 
 def custom_records(split, directory=CUSTOM_DIR):
-    return [row for path in sorted(directory.glob("*.jsonl"))
-            for row in read_records(path) if row.split == split]
+    return [
+        row for path in sorted(directory.glob("*.jsonl")) for row in read_records(path) if row.split == split
+    ]
 
 
 def write_records(path: Path, rows: Iterable[Record]) -> None:
     """Replace a complete JSONL atomically, including after an undo."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", newline="\n",
-                            suffix=".tmp", delete=False) as target:
+    with NamedTemporaryFile(
+        "w", dir=path.parent, encoding="utf-8", newline="\n", suffix=".tmp", delete=False
+    ) as target:
         temporary = Path(target.name)
     try:
         with temporary.open("w", encoding="utf-8", newline="\n") as target:
@@ -114,8 +124,9 @@ def write_records(path: Path, rows: Iterable[Record]) -> None:
                     del data["style"]
                 if row.guides is None:
                     del data["guides"]
-                target.write(json.dumps(data, ensure_ascii=False, separators=(",", ":"),
-                                        allow_nan=False) + "\n")
+                target.write(
+                    json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
+                )
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -123,7 +134,7 @@ def write_records(path: Path, rows: Iterable[Record]) -> None:
 
 def _interpolate(start, end, before, after, t):
     return tuple(
-        b + 0.5 * t * ((c - a) + t * (2*a - 5*b + 4*c - d + t * (3*b - a - 3*c + d)))
+        b + 0.5 * t * ((c - a) + t * (2 * a - 5 * b + 4 * c - d + t * (3 * b - a - 3 * c + d)))
         for a, b, c, d in zip(before, start, end, after)
     )
 
@@ -131,15 +142,15 @@ def _interpolate(start, end, before, after, t):
 def _path(spec, density, rng):
     points = []
     for token in spec.split():
-        nodes = [tuple(int(axis, 16) for axis in pair)
-                 for pair in re.findall("..", token.lstrip("~"))]
+        nodes = [tuple(int(axis, 16) for axis in pair) for pair in re.findall("..", token.lstrip("~"))]
         if points and points[-1] != nodes[0]:
             nodes.insert(0, points[-1])
         elif not points:
             points.append(nodes[0])
         for i, (start, end) in enumerate(zip(nodes, nodes[1:])):
-            count = max(1, round(hypot(end[0] - start[0], end[1] - start[1])
-                                 * density * rng.uniform(.72, 1.28)))
+            count = max(
+                1, round(hypot(end[0] - start[0], end[1] - start[1]) * density * rng.uniform(0.72, 1.28))
+            )
             before, after = nodes[max(i - 1, 0)], nodes[min(i + 2, len(nodes) - 1)]
             for j in range(1, count + 1):
                 t = j / count
@@ -152,7 +163,7 @@ def _path(spec, density, rng):
 
 def _oval(density, rng, *, wide):
     radius_x, radius_y = (4.7, 4.35) if wide else (4.4, 4.8)
-    count = max(32, round(2 * pi * 4.5 * density * rng.uniform(.85, 1.15)))
+    count = max(32, round(2 * pi * 4.5 * density * rng.uniform(0.85, 1.15)))
     start = rng.uniform(-pi / 2, -pi / 4)
     angles = [start + 2 * pi * i / count for i in range(count)]
     points = [(6 + radius_x * cos(angle), 8 + radius_y * sin(angle)) for angle in angles]
@@ -171,21 +182,31 @@ def _synthetic_strokes(label, style, profile, rng):
     else:
         paths = [_path(stroke, density, rng) for stroke in spec.split("/")]
     if spec is not None and style == "semi-print":
-        paths = [[path[0], *[tuple((a + 2*b + c) / 4 for a, b, c in zip(left, mid, right))
-                             for left, mid, right in zip(path, path[1:], path[2:])], path[-1]]
-                 if len(path) > 2 else path for path in paths]
+        paths = [
+            [
+                path[0],
+                *[
+                    tuple((a + 2 * b + c) / 4 for a, b, c in zip(left, mid, right))
+                    for left, mid, right in zip(path, path[1:], path[2:])
+                ],
+                path[-1],
+            ]
+            if len(path) > 2
+            else path
+            for path in paths
+        ]
     # Alternate familiar orders for crosses, parallel stems and bowl/stem forms.
     if reorder and label in "ВЕЁЖКНТХШЫЮжкнх" and len(paths) > 1:
         paths[0], paths[1] = paths[1], paths[0]
     if reverse and label in "АИОРТХо0-":
         paths[0].reverse()
 
-    stretch_x = width * rng.uniform(.93, 1.07)
-    stretch_y = height * rng.uniform(.95, 1.05)
+    stretch_x = width * rng.uniform(0.93, 1.07)
+    stretch_y = height * rng.uniform(0.95, 1.05)
     offset_x, offset_y = rng.uniform(-12, 12), rng.uniform(-8, 8)
     strokes = []
     for path in paths:
-        join_x, join_y = rng.uniform(-.13, .13), rng.uniform(-.13, .13)
+        join_x, join_y = rng.uniform(-0.13, 0.13), rng.uniform(-0.13, 0.13)
         phase = rng.uniform(0, 2 * pi)
         vertical_period = 2 * pi if path[0] == path[-1] else pi
         stroke = []
@@ -193,9 +214,12 @@ def _synthetic_strokes(label, style, profile, rng):
             position = i / max(1, len(path) - 1)
             dx = join_x + wave * sin(phase + 2 * pi * position)
             dy = join_y + wave * sin(phase + vertical_period * position)
-            stroke.append((round(150 + offset_x + 14 * (stretch_x * (x + dx)
-                                                        + slant * (8 - y)), 2),
-                           round(200 + offset_y + 14 * stretch_y * (y - 10 + dy), 2)))
+            stroke.append(
+                (
+                    round(150 + offset_x + 14 * (stretch_x * (x + dx) + slant * (8 - y)), 2),
+                    round(200 + offset_y + 14 * stretch_y * (y - 10 + dy), 2),
+                )
+            )
         strokes.append(stroke)
     return strokes
 
@@ -205,23 +229,37 @@ def synthetic_records(seed=42, repeats=2) -> Iterable[Record]:
     for style_index, style in enumerate(STYLES):
         for writer in range(11):
             habits = Random(8173 + 100 * style_index + writer)
-            profile = (habits.uniform(.82, 1.13), habits.uniform(.87, 1.15),
-                       habits.uniform(-.15, .16) + (0, .08, .17)[style_index],
-                       habits.uniform(1.25, 3.2), habits.uniform(.04, .17),
-                       habits.random() < .26, habits.random() < .32)
+            profile = (
+                habits.uniform(0.82, 1.13),
+                habits.uniform(0.87, 1.15),
+                habits.uniform(-0.15, 0.16) + (0, 0.08, 0.17)[style_index],
+                habits.uniform(1.25, 3.2),
+                habits.uniform(0.04, 0.17),
+                habits.random() < 0.26,
+                habits.random() < 0.32,
+            )
             split = "train" if writer < 7 else "val" if writer < 9 else "test"
             writer_id = f"synthetic:{style}:{writer:02}"
             rng = Random(f"{seed}:{writer_id}")
             for label in CLASSES:
                 for _ in range(repeats):
-                    yield Record(label, _synthetic_strokes(label, style, profile, rng),
-                                 writer_id, "synthetic", split, style)
+                    yield Record(
+                        label,
+                        _synthetic_strokes(label, style, profile, rng),
+                        writer_id,
+                        "synthetic",
+                        split,
+                        style,
+                    )
 
 
 def _usable(label, strokes):
     points = [point for stroke in strokes for point in stroke]
-    return (bool(points) and all(len(point) == 2 and all(map(isfinite, point)) for point in points)
-            and (label in CLASSES[-16:] or any(point != points[0] for point in points)))
+    return (
+        bool(points)
+        and all(len(point) == 2 and all(map(isfinite, point)) for point in points)
+        and (label in PUNCTUATION or any(point != points[0] for point in points))
+    )
 
 
 def _archive_records(uji_archive, pendigits_archive):
@@ -255,8 +293,10 @@ def _tracked_strokes(coordinates, times):
     # The scanner logs drag events and pauses, without pen-up events.
     points = list(zip(coordinates[::2], coordinates[1::2]))
     pause = max(45, 3 * median(times[1:]))
-    speed = [hypot(x1 - x0, y1 - y0) / max(1, elapsed)
-             for (x0, y0), (x1, y1), elapsed in zip(points, points[1:], times[1:])]
+    speed = [
+        hypot(x1 - x0, y1 - y0) / max(1, elapsed)
+        for (x0, y0), (x1, y1), elapsed in zip(points, points[1:], times[1:])
+    ]
     fast = max(1, 6 * median(speed))
     strokes = []
     for j, (x, y) in enumerate(points):
@@ -270,14 +310,16 @@ def _has_tracked_diaeresis(body, marks):
     left, top = body.min(axis=0)
     width, height = np.ptp(body, axis=0)
     centers = sorted(
-        (float(x), float(y)) for x, y in (mark.mean(axis=0) for mark in marks)
-        if left - .2 * width <= x <= left + 1.2 * width
-        and .035 * height <= top - y <= .7 * height
+        (float(x), float(y))
+        for x, y in (mark.mean(axis=0) for mark in marks)
+        if left - 0.2 * width <= x <= left + 1.2 * width and 0.035 * height <= top - y <= 0.7 * height
     )
     return any(
-        .12 * width <= x2 - x1 <= width and abs(y2 - y1) <= .23 * height
-        and left + .14 * width <= (x1 + x2) / 2 <= left + .86 * width
-        for i, (x1, y1) in enumerate(centers) for x2, y2 in centers[i + 1:]
+        0.12 * width <= x2 - x1 <= width
+        and abs(y2 - y1) <= 0.23 * height
+        and left + 0.14 * width <= (x1 + x2) / 2 <= left + 0.86 * width
+        for i, (x1, y1) in enumerate(centers)
+        for x2, y2 in centers[i + 1 :]
     )
 
 
@@ -294,26 +336,26 @@ def _tracked_defect(label, strokes):
 
     spans = [np.ptp(path, axis=0).max() for path in paths]
     lengths = [np.linalg.norm(np.diff(path, axis=0), axis=1).sum() for path in paths]
-    micro_count = sum(length <= .09 * size for length in lengths)
+    micro_count = sum(length <= 0.09 * size for length in lengths)
     if micro_count >= 5 and (2 * micro_count >= len(paths) or micro_count >= 8):
         return "избыток микроштрихов"
 
     if label in "Ёё":
-        body = [path for path, span in zip(paths, spans) if span > .22 * size]
-        marks = [path for path, span in zip(paths, spans) if span <= .22 * size]
+        body = [path for path, span in zip(paths, spans) if span > 0.22 * size]
+        marks = [path for path, span in zip(paths, spans) if span <= 0.22 * size]
         if not body or not _has_tracked_diaeresis(np.concatenate(body), marks):
             return "две точки Ё/ё отсутствуют или смещены"
     elif label not in "Йй":
         # A detached speck is evaluated against substantial ink, independent
         # of its contribution to the drawing's overall bounding box.
-        body = [path for path, span in zip(paths, spans) if span >= .12 * size]
+        body = [path for path, span in zip(paths, spans) if span >= 0.12 * size]
         if body:
             ink = np.concatenate(body)
             body_size = np.ptp(ink, axis=0).max()
             for path, length in zip(paths, lengths):
-                if length <= .08 * body_size:
+                if length <= 0.08 * body_size:
                     distance = np.linalg.norm(path[:, None, :] - ink[None, :, :], axis=2).min()
-                    if distance > .24 * body_size:
+                    if distance > 0.24 * body_size:
                         return "оторванная точка"
     return None
 
@@ -355,16 +397,22 @@ def tracked_records(path: Path, *, rejected=None) -> Iterable[Record]:
 def validate_partitions(rows):
     writers = {}
     for row in rows:
-        if (len(row.label) != 1 or row.label not in CLASSES or row.split not in SPLITS
-                or not isinstance(row.writer_id, str) or not row.writer_id.strip()
-                or not _usable(row.label, row.strokes)):
+        if (
+            len(row.label) != 1
+            or row.label not in CLASSES
+            or row.split not in SPLITS
+            or not isinstance(row.writer_id, str)
+            or not row.writer_id.strip()
+            or not _usable(row.label, row.strokes)
+        ):
             raise ValueError(f"Некорректная запись: {row.writer_id}, {row.label!r}")
         if writers.setdefault(row.writer_id, row.split) != row.split:
             raise ValueError(f"Автор {row.writer_id} встречается в нескольких выборках")
 
 
-def build_dataset(*, seed=42, repeats=2, uji=None, pendigits=None, tracked=None,
-                  custom=None, tracked_rejected=None):
+def build_dataset(
+    *, seed=42, repeats=2, uji=None, pendigits=None, tracked=None, custom=None, tracked_rejected=None
+):
     if set(GLYPHS) != set(CLASSES):
         raise ValueError("Шаблоны должны покрывать все классы проекта")
     if repeats < 1:

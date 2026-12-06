@@ -16,15 +16,27 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage,
 
 from alphabets import CYRILLIC
 from recognizer import SYMBOL_MIN_SPAN, draw_stroke, normalized_strokes, rasterize
-from training.cyrillic_data import (ROOT, STYLES, add_source_arguments, build_dataset,
-                                    read_records, synthetic_records)
+from training.cyrillic_data import (
+    ROOT,
+    STYLES,
+    add_source_arguments,
+    build_dataset,
+    read_records,
+    synthetic_records,
+)
 
 OUTPUT = ROOT / "artifacts" / "cyrillic_preview"
 CONFLICTS = ("Зз3", "Чч4", "б6", "Оо0", "ШшЩщ", "ИиЙй", "ЕеЁё", "ЬьЪъЫы", "ГгПпТт")
-STROKE_COLORS = ("#1e50a2", "#ac3b76", "#ae5221", "#5842a4", "#1a717a", "#7d5050",
-                 "#465775", "#93632c")
-CAPTIONS = {"print": "Печатный", "semi-print": "Полупечат.", "cursive": "Курсив",
-            "uji": "UJI", "pendigits": "Pendigits", "tracked": "Планшет", "custom": "Ваш"}
+STROKE_COLORS = ("#1e50a2", "#ac3b76", "#ae5221", "#5842a4", "#1a717a", "#7d5050", "#465775", "#93632c")
+CAPTIONS = {
+    "print": "Печатный",
+    "semi-print": "Полупечат.",
+    "cursive": "Курсив",
+    "uji": "UJI",
+    "pendigits": "Pendigits",
+    "tracked": "Планшет",
+    "custom": "Ваш",
+}
 INK, MUTED, GREEN = "#162743", "#435570", "#008249"
 TILE, LABEL, STEP, ROW, HEADER, PAD = 64, 34, 72, 91, 94, 24
 
@@ -52,24 +64,26 @@ def _vector(painter, x, y, row, tile):
     starts = []
     for i, path in enumerate(paths):
         points = path * (tile - 18) + [x + tile / 2, y + tile / 2]
-        color = (QColor(STROKE_COLORS[i]) if i < len(STROKE_COLORS)
-                 else QColor.fromHsv((i * 137) % 360, 180, 138))
-        painter.setPen(QPen(color, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                            Qt.PenJoinStyle.RoundJoin))
+        color = (
+            QColor(STROKE_COLORS[i]) if i < len(STROKE_COLORS) else QColor.fromHsv((i * 137) % 360, 180, 138)
+        )
+        painter.setPen(
+            QPen(color, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        )
         draw_stroke(painter, points)
         starts.append(points[0])
         lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
         distances = np.cumsum(lengths)
         if not len(distances) or distances[-1] < 2:
             continue
-        target = .59 * distances[-1]
+        target = 0.59 * distances[-1]
         j = int(np.searchsorted(distances, target))
         direction = (points[j + 1] - points[j]) / lengths[j]
         tip = points[j + 1] - direction * (distances[j] - target)
         left = np.array([-direction[1], direction[0]])
-        arrow_size = min(6, distances[-1] * .5)
+        arrow_size = min(6, distances[-1] * 0.5)
         tail = tip - arrow_size * direction
-        wing = arrow_size * .5 * left
+        wing = arrow_size * 0.5 * left
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(color)
         painter.drawPolygon(QPolygonF([QPointF(*p) for p in (tip, tail + wing, tail - wing)]))
@@ -171,10 +185,17 @@ def custom_preview(source, destination):
     if not custom:
         raise ValueError("Сначала запишите образец")
     synth = _examples(synthetic_records(repeats=1), seed=42)
-    groups = [(label, synth[label][::2][:2] + custom[label][i:i+3])
-              for label in CYRILLIC for i in range(0, len(custom[label]), 3)]
-    alphabet_grid(groups, destination, "Ваш почерк и синтетика",
-                  "Два синтетических образца слева, ваши записи справа. Вход CNN, 32 × 32.")
+    groups = [
+        (label, synth[label][::2][:2] + custom[label][i : i + 3])
+        for label in CYRILLIC
+        for i in range(0, len(custom[label]), 3)
+    ]
+    alphabet_grid(
+        groups,
+        destination,
+        "Ваш почерк и синтетика",
+        "Два синтетических образца слева, ваши записи справа. Вход CNN, 32 × 32.",
+    )
 
 
 def main():
@@ -197,18 +218,29 @@ def main():
     if args.custom:
         custom_preview(args.custom, args.output / f"{args.custom.stem}_preview.png")
         return
-    examples = _examples(build_dataset(seed=args.seed, uji=args.uji, pendigits=args.pendigits,
-                                       tracked=args.tracked), args.seed)
+    examples = _examples(
+        build_dataset(seed=args.seed, uji=args.uji, pendigits=args.pendigits, tracked=args.tracked), args.seed
+    )
     groups = [(label, examples.get(label, [])) for label in CYRILLIC]
     if any(len(rows) != 5 for _, rows in groups):
         raise ValueError("На листе ожидаются 92 символа по пять вариантов")
-    alphabet_grid(groups, args.output / "alphabet_grid.png", "Кириллица · вход CNN",
-                  "92 символа × 5 вариантов. Растр 32 × 32, увеличенный вдвое. Чёрный цвет соответствует штриху.")
-    alphabet_grid(groups, args.output / "trajectories_grid.png", "Кириллица · траектории пера",
-                  "Цвет различает штрихи. Зелёная точка с номером отмечает начало, стрелка показывает направление.",
-                  vector=True)
-    confusable_grid({label: rows[:2] + [rows[-1]] for label, rows in examples.items()},
-                    args.output / "confusable_pairs.png")
+    alphabet_grid(
+        groups,
+        args.output / "alphabet_grid.png",
+        "Кириллица · вход CNN",
+        "92 символа × 5 вариантов. Растр 32 × 32, увеличенный вдвое. Чёрный цвет соответствует штриху.",
+    )
+    alphabet_grid(
+        groups,
+        args.output / "trajectories_grid.png",
+        "Кириллица · траектории пера",
+        "Цвет различает штрихи. Зелёная точка с номером отмечает начало, стрелка показывает направление.",
+        vector=True,
+    )
+    confusable_grid(
+        {label: rows[:2] + [rows[-1]] for label, rows in examples.items()},
+        args.output / "confusable_pairs.png",
+    )
     print(f"{args.output}: три PNG, 92 символа по пять вариантов на каждом листе алфавита")
 
 

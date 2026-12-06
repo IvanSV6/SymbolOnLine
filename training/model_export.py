@@ -8,7 +8,6 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-
 CANDIDATES = Path(__file__).resolve().parents[1] / "artifacts" / "candidates"
 
 
@@ -32,8 +31,10 @@ def export_archive(output, validate, **arrays):
 def export_pair(first, second, validate):
     first_path, first_arrays = first
     second_path, second_arrays = second
-    with (temporary_archive(first_path, first_arrays) as first_candidate,
-          temporary_archive(second_path, second_arrays) as second_candidate):
+    with (
+        temporary_archive(first_path, first_arrays) as first_candidate,
+        temporary_archive(second_path, second_arrays) as second_candidate,
+    ):
         validate(first_candidate, second_candidate)
         backup = first_candidate.with_suffix(".backup")
         if first_path.exists():
