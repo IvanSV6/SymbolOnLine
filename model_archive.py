@@ -29,7 +29,9 @@ def parameter(weights, path, key, shape):
 
 def read_alphabet(weights, path, *allowed):
     labels = weights.get("labels")
-    if labels is not None and labels.ndim == 1 and labels.dtype.kind == "U":
+    if labels is None:
+        raise ValueError(f"{path}: отсутствует параметр labels")
+    if labels.ndim == 1 and labels.dtype.kind == "U":
         for alphabet in allowed:
             if np.array_equal(labels, list(alphabet)):
                 return alphabet

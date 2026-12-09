@@ -139,7 +139,7 @@ def train(archive: Path, output: Path, *, symbols_model=MODEL, grouped=False, fu
     else:
         weights, strengths = select_strengths(model, weights, validation, grouped=grouped)
         print("Validation writers:", sorted({writer for writer, _, _ in held_out}))
-    export_archive(output, lambda candidate: load_guide_weights(candidate, SYMBOLS), **weights)
+    export_archive(output, lambda candidate: load_guide_weights(candidate, SYMBOLS), **weights, labels=labels)
     print("Selected (other, 0/O/o, apostrophe/comma):", strengths)
 
 

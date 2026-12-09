@@ -93,6 +93,8 @@ def train(kind, epochs, threads, *, output=None, data=DATA_DIR, custom=CUSTOM_DI
         if macro > best:
             best = macro
             weights = {k: v.detach().cpu().numpy() for k, v in model.state_dict().items()}
+            if recurrent:
+                weights["guided_weight"] = np.float64(0.4)
             validate = TrajectoryRecognizer if recurrent else Recognizer
             export_archive(
                 output,

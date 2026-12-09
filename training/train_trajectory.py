@@ -44,6 +44,7 @@ def _export_weights(output, checkpoint, guide, strength, validate, *, full_train
         validate,
         **weights,
         strength=np.float32(strength),
+        guided_weight=np.float64(0.4),
         labels=list(SYMBOLS),
         min_span=SYMBOL_MIN_SPAN,
         step=STEP,

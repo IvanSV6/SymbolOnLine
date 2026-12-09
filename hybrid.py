@@ -9,7 +9,6 @@ from recognizer import SYMBOL_MIN_SPAN, Guides, Probabilities, Recognizer, Strok
 from trajectory import TrajectoryRecognizer
 
 FREE_TRAJECTORY_WEIGHT = 0.5
-GUIDED_TRAJECTORY_WEIGHT = 0.4
 
 
 def validate_weight(weight: float) -> None:
@@ -53,7 +52,7 @@ class HybridRecognizer:
         validate_weight(free_weight)
         self.free_weight = free_weight
         if guided_weight is None:
-            guided_weight = float(trajectory.weights.get("guided_weight", GUIDED_TRAJECTORY_WEIGHT))
+            guided_weight = float(trajectory.weights["guided_weight"])
         validate_weight(guided_weight)
         self.guided_weight = guided_weight
         self.protect_small_digits = protect_small_digits

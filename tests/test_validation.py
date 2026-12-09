@@ -12,7 +12,7 @@ from zipfile import ZipFile
 
 import numpy as np
 
-from alphabets import CYRILLIC, CYRILLIC_PROFILE, LATIN, SYMBOLS
+from alphabets import CYRILLIC, CYRILLIC_PROFILE, LATIN, PROFILES, SYMBOLS
 from hybrid import HybridRecognizer, combine
 from recognizer import (
     MODEL,
@@ -43,7 +43,6 @@ class ValidationTests(unittest.TestCase):
             (GRU_MODEL, TrajectoryRecognizer, "gru.bias_hh_l0", np.zeros((3, 64))),
             (GRU_MODEL, TrajectoryRecognizer, "guide.2.bias", None),
             (GRU_MODEL, TrajectoryRecognizer, "step", np.array(0.0)),
-            (GRU_MODEL, TrajectoryRecognizer, "guided_weight", np.array(np.inf)),
             (LATIN.guides, lambda path: load_guide_weights(path, SYMBOLS), "strength", None),
             (
                 LATIN.guides,
@@ -51,7 +50,6 @@ class ValidationTests(unittest.TestCase):
                 "output.weight",
                 np.zeros((24, 78)),
             ),
-            (CYRILLIC_PROFILE.guides, lambda path: load_guide_weights(path, CYRILLIC), "labels", None),
             (
                 CYRILLIC_PROFILE.guides,
                 lambda path: load_guide_weights(path, CYRILLIC),
@@ -95,18 +93,51 @@ class ValidationTests(unittest.TestCase):
             export_archive(path, Recognizer, **dict(archive))
         self.assertEqual(Recognizer(path).alphabet, SYMBOLS)
 
-    def test_latin_guide_metadata_compatibility(self):
-        with np.load(LATIN.guides, allow_pickle=False) as archive:
-            weights = dict(archive)
-        weights.pop("labels", None)
+    def test_guide_archives_require_labels_in_model_order(self):
         path = self.directory / "guides.npz"
-        np.savez(path, **weights)
-        image = Recognizer(guide_path=path)
-        trajectory = TrajectoryRecognizer()
-        trajectory.weights.pop("guided_weight", None)
-        self.assertEqual(HybridRecognizer(image, trajectory).guided_weight, 0.4)
-        trajectory.weights["guided_weight"] = np.float32(0.75)
-        self.assertEqual(HybridRecognizer(image, trajectory).guided_weight, 0.75)
+        for profile in PROFILES:
+            weights = load_guide_weights(profile.guides, profile.labels)
+            del weights["labels"]
+            for labels in (None, list(profile.labels[::-1])):
+                with self.subTest(alphabet=profile.name, missing=labels is None):
+                    metadata = {} if labels is None else {"labels": labels}
+                    np.savez(path, **weights, **metadata)
+                    with self.assertRaisesRegex(ValueError, r"guides[.]npz: .*labels"):
+                        Recognizer(profile.image, guide_path=path)
+
+    def test_trajectory_archives_require_valid_guided_weight(self):
+        path = self.directory / "trajectory.npz"
+        for profile in PROFILES:
+            weights = TrajectoryRecognizer(profile.trajectory).weights
+            del weights["guided_weight"]
+            for weight in (None, np.inf, -0.1, 1.1, [0.4]):
+                with self.subTest(alphabet=profile.name, weight=weight):
+                    metadata = {} if weight is None else {"guided_weight": weight}
+                    np.savez(path, **weights, **metadata)
+                    with self.assertRaisesRegex(ValueError, r"trajectory[.]npz: .*guided_weight"):
+                        TrajectoryRecognizer(path)
+
+    def test_hybrid_reads_guided_weight_from_trajectory_archive(self):
+        path = self.directory / "trajectory.npz"
+        for profile in PROFILES:
+            with self.subTest(alphabet=profile.name):
+                image = Recognizer(profile.image)
+                trajectory = TrajectoryRecognizer(profile.trajectory)
+                weight = trajectory.weights["guided_weight"]
+                self.assertEqual(weight.dtype, np.dtype(np.float64))
+                self.assertEqual(HybridRecognizer(image, trajectory).guided_weight, float(weight))
+
+                # A shape-only GRU also carries the weight used by the hybrid.
+                weights = {
+                    key: value
+                    for key, value in trajectory.weights.items()
+                    if not key.startswith("guide.")
+                    and key not in {"strength", "guide_groups", "group_strengths", "guided_weight"}
+                }
+                np.savez(path, **weights, guided_weight=np.float64(0.75))
+                trajectory = TrajectoryRecognizer(path)
+                self.assertEqual(HybridRecognizer(image, trajectory).guided_weight, 0.75)
+                self.assertEqual(HybridRecognizer(image, trajectory, guided_weight=0.25).guided_weight, 0.25)
 
     def test_paired_export_validates_both_archives_and_rolls_back_on_replacement_failure(self):
         image, trajectory = self.directory / "image.npz", self.directory / "trajectory.npz"

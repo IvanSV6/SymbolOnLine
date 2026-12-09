@@ -11,7 +11,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF
 
-from alphabets import BY_LABELS, LATIN, PROFILES, PUNCTUATION, SYMBOLS
+from alphabets import BY_LABELS, LATIN, PROFILES, PUNCTUATION
 from model_archive import parameter, read_alphabet, read_archive, validate_guide_branch
 
 type Point = tuple[float, float]
@@ -178,8 +178,7 @@ def guide_features(strokes: Strokes, guides: Guides) -> np.ndarray:
 
 def load_guide_weights(path: str | Path, alphabet: str) -> dict[str, np.ndarray]:
     weights = read_archive(path)
-    if alphabet != SYMBOLS or "labels" in weights:
-        read_alphabet(weights, path, alphabet)
+    read_alphabet(weights, path, alphabet)
     validate_guide_branch(weights, path, alphabet, "hidden", "output")
     return weights
 

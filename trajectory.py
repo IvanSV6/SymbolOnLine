@@ -62,9 +62,9 @@ class TrajectoryRecognizer:
         if parameter(w, path, "step", ()) <= 0:
             raise ValueError(f"{path}: параметр step должен быть положительным")
         has_guides = any(key.startswith("guide.") for key in w)
-        if has_guides or w.keys() & {"strength", "guided_weight", "guide_groups", "group_strengths"}:
+        if has_guides or w.keys() & {"strength", "guide_groups", "group_strengths"}:
             validate_guide_branch(w, path, self.alphabet, "guide.0", "guide.2")
-        if "guided_weight" in w and not 0 <= parameter(w, path, "guided_weight", ()) <= 1:
+        if not 0 <= parameter(w, path, "guided_weight", ()) <= 1:
             raise ValueError(f"{path}: параметр guided_weight должен быть от 0 до 1")
 
     def hidden_state(self, features: np.ndarray) -> np.ndarray:
