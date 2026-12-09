@@ -12,14 +12,10 @@ from zipfile import ZipFile
 
 import numpy as np
 
+from alphabets import CYRILLIC, CYRILLIC_PROFILE, LATIN, SYMBOLS
 from hybrid import HybridRecognizer, combine
 from recognizer import (
-    CYRILLIC,
-    CYRILLIC_GUIDE_MODEL,
-    FREE_SYMBOLS,
-    GUIDE_MODEL,
     MODEL,
-    SYMBOLS,
     Recognizer,
     guide_features,
     load_guide_weights,
@@ -44,20 +40,24 @@ class ValidationTests(unittest.TestCase):
             (MODEL, Recognizer, "labels", list(SYMBOLS[::-1])),
             (MODEL, Recognizer, "labels", list(SYMBOLS[:-1] + SYMBOLS[0])),
             (MODEL, Recognizer, "head.bias", np.full(len(SYMBOLS), np.nan)),
-            (MODEL, Recognizer, "free.head.bias", np.zeros(71)),
             (GRU_MODEL, TrajectoryRecognizer, "gru.bias_hh_l0", np.zeros((3, 64))),
             (GRU_MODEL, TrajectoryRecognizer, "guide.2.bias", None),
             (GRU_MODEL, TrajectoryRecognizer, "step", np.array(0.0)),
             (GRU_MODEL, TrajectoryRecognizer, "guided_weight", np.array(np.inf)),
-            (GUIDE_MODEL, lambda path: load_guide_weights(path, SYMBOLS), "strength", None),
+            (LATIN.guides, lambda path: load_guide_weights(path, SYMBOLS), "strength", None),
             (
-                GUIDE_MODEL,
+                LATIN.guides,
                 lambda path: load_guide_weights(path, SYMBOLS),
                 "output.weight",
                 np.zeros((24, 78)),
             ),
-            (CYRILLIC_GUIDE_MODEL, lambda path: load_guide_weights(path, CYRILLIC), "labels", None),
-            (CYRILLIC_GUIDE_MODEL, lambda path: load_guide_weights(path, CYRILLIC), "group_strengths", None),
+            (CYRILLIC_PROFILE.guides, lambda path: load_guide_weights(path, CYRILLIC), "labels", None),
+            (
+                CYRILLIC_PROFILE.guides,
+                lambda path: load_guide_weights(path, CYRILLIC),
+                "group_strengths",
+                None,
+            ),
         )
         path = self.directory / "bad.npz"
         for source, load, key, value in cases:
@@ -95,29 +95,18 @@ class ValidationTests(unittest.TestCase):
             export_archive(path, Recognizer, **dict(archive))
         self.assertEqual(Recognizer(path).alphabet, SYMBOLS)
 
-    def test_complete_legacy_free_heads_can_still_be_loaded(self):
-        drawing = [[(10, 10), (15, 20)]]
-        for load, source in ((Recognizer, MODEL), (TrajectoryRecognizer, GRU_MODEL)):
-            with self.subTest(model=load.__name__), np.load(source, allow_pickle=False) as archive:
-                weights = dict(archive)
-                classes = len(FREE_SYMBOLS)
-                inputs = weights["head.weight"].shape[1]
-                weights.update(
-                    {
-                        "free.labels": list(FREE_SYMBOLS),
-                        "free.head.weight": np.zeros((classes, inputs), dtype=np.float32),
-                        "free.head.bias": np.zeros(classes, dtype=np.float32),
-                        "free.hidden.weight": np.zeros((1, inputs), dtype=np.float32),
-                        "free.hidden.bias": np.zeros(1, dtype=np.float32),
-                        "free.output.weight": np.zeros((classes, 1), dtype=np.float32),
-                        "free.output.bias": np.zeros(classes, dtype=np.float32),
-                    }
-                )
-                path = self.directory / source.name
-                np.savez_compressed(path, **weights)
-                model = load(path)
-                self.assertTrue(model.has_free_head)
-                self.assertEqual(set(model.free_probabilities(drawing)), set(FREE_SYMBOLS))
+    def test_latin_guide_metadata_compatibility(self):
+        with np.load(LATIN.guides, allow_pickle=False) as archive:
+            weights = dict(archive)
+        weights.pop("labels", None)
+        path = self.directory / "guides.npz"
+        np.savez(path, **weights)
+        image = Recognizer(guide_path=path)
+        trajectory = TrajectoryRecognizer()
+        trajectory.weights.pop("guided_weight", None)
+        self.assertEqual(HybridRecognizer(image, trajectory).guided_weight, 0.4)
+        trajectory.weights["guided_weight"] = np.float32(0.75)
+        self.assertEqual(HybridRecognizer(image, trajectory).guided_weight, 0.75)
 
     def test_paired_export_validates_both_archives_and_rolls_back_on_replacement_failure(self):
         image, trajectory = self.directory / "image.npz", self.directory / "trajectory.npz"
@@ -131,7 +120,7 @@ class ValidationTests(unittest.TestCase):
             TrajectoryRecognizer(gru_candidate)
 
         with (
-            np.load(CYRILLIC_GUIDE_MODEL, allow_pickle=False) as guide_weights,
+            np.load(CYRILLIC_PROFILE.guides, allow_pickle=False) as guide_weights,
             np.load(GRU_MODEL.with_name("cyrillic_trajectory.npz"), allow_pickle=False) as gru_weights,
         ):
             guides, gru = dict(guide_weights), dict(gru_weights)
@@ -159,9 +148,11 @@ class ValidationTests(unittest.TestCase):
         image, trajectory = Recognizer(), TrajectoryRecognizer()
         for model in (image, trajectory, HybridRecognizer(image, trajectory)):
             for point in ((np.inf, 25), (30, np.nan)):
-                with self.subTest(model=type(model).__name__, point=point):
-                    with self.assertRaisesRegex(ValueError, "координаты"):
-                        model.predict_probabilities([[point]])
+                with (
+                    self.subTest(model=type(model).__name__, point=point),
+                    self.assertRaisesRegex(ValueError, "координаты"),
+                ):
+                    model.predict_probabilities([[point]])
             with self.assertRaisesRegex(ValueError, "признаки разлиновки"):
                 model.predict_probabilities([[(0, 0), (1, 1)]], guides=(0, 1e-50))
         with self.assertRaisesRegex(ValueError, "координаты"):
@@ -181,9 +172,13 @@ class ValidationTests(unittest.TestCase):
 
     def test_jsonl_errors_include_path_line_and_cause(self):
         path = self.directory / "rows.jsonl"
-        row = dict(
-            label=":", strokes=[[[10, 10]], [[10, 30]]], writer_id="writer", split="train", source="custom"
-        )
+        row = {
+            "label": ":",
+            "strokes": [[[10, 10]], [[10, 30]]],
+            "writer_id": "writer",
+            "split": "train",
+            "source": "custom",
+        }
         first = json.dumps(row).encode("utf-8")
         malformed = (
             (b"{", "Expecting"),
@@ -234,9 +229,11 @@ class ValidationTests(unittest.TestCase):
             with self.subTest(body=body):
                 with ZipFile(path, "w") as archive:
                     archive.writestr("pendigits-orig.tra.Z", gzip.compress(prefix + body))
-                with patch("training.pendigits.subprocess.check_output", return_value=prefix + body):
-                    with self.assertRaisesRegex(ValueError, f"pen[.]zip/pendigits-orig[.]tra[.]Z{reason}"):
-                        list(pendigits.records(path, "tra"))
+                with (
+                    patch("training.pendigits.subprocess.check_output", return_value=prefix + body),
+                    self.assertRaisesRegex(ValueError, f"pen[.]zip/pendigits-orig[.]tra[.]Z{reason}"),
+                ):
+                    list(pendigits.records(path, "tra"))
 
     def test_writer_split_rejects_empty_data_and_empty_writer(self):
         with self.assertRaisesRegex(ValueError, "как минимум двух авторов"):

@@ -12,7 +12,8 @@ from PySide6.QtGui import QImage
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication
 
-from recognizer import WRITING_GUIDES, guide_features
+from alphabets import WRITING_GUIDES
+from recognizer import guide_features
 from training.collect_cyrillic import Collector
 from training.cyrillic_data import (
     Record,
@@ -136,6 +137,7 @@ class CollectorTests(unittest.TestCase):
 
     def test_collector_saves_guide_coordinates_and_resumes_per_mode(self):
         window = self.window
+        self.assertGreaterEqual(window.mode.findText("Только уникальные кириллические (47)"), 0)
         window.toggle_session()
         first = window.target
         self.draw_and_save()

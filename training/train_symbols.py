@@ -6,38 +6,30 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from torch import nn
 from torch.nn import functional as F
 
 from alphabets import SYMBOLS
 from recognizer import (
-    K_STEM_OVERHANG_THRESHOLD,
     MODEL,
     SYMBOL_MIN_SPAN,
     Recognizer,
-    k_stem_geometry,
     rasterize,
 )
 from samples import DEMO
 from training.model_export import CANDIDATES, export_archive
+from training.networks import CNN
 from training.split import split_pendigits, split_uji
 
 
-class Network(nn.Module):
-    def __init__(self, classes, channels, features):
-        super().__init__()
-        self.conv1 = nn.Conv2d(1, channels, 3)
-        self.conv2 = nn.Conv2d(channels, 2 * channels, 3)
-        self.embed = nn.Linear(2 * channels * 6 * 6, features)
-        self.head = nn.Linear(features, classes)
-
-    def convolution_features(self, x):
-        x = F.max_pool2d(self.conv1(x).relu(), 2)
-        x = F.max_pool2d(self.conv2(x).relu(), 2)
-        return x.flatten(1)
-
-    def forward(self, x):
-        return self.head(self.embed(self.convolution_features(x)).relu())
+def stem_overhang(strokes):
+    """Relative height of the upper arm for the optional UJI training filter."""
+    points = np.array([point for stroke in strokes for point in stroke], dtype=float)
+    if points.size:
+        x, y = (points - points.min(axis=0)).T
+        width, height = x.max(), y.max()
+        if width and height:
+            return (y[x >= 0.6 * width].min() - y[x <= 0.3 * width].min()) / height
+    return None
 
 
 def augment(x, coordinate_slant=None):
@@ -67,8 +59,8 @@ def uji_training_data(rows, *, filter_k_overhang=False):
     examples = []
     for _, label, strokes in rows:
         if filter_k_overhang and label == "k":
-            geometry = k_stem_geometry(strokes)
-            if geometry is not None and geometry[2] <= K_STEM_OVERHANG_THRESHOLD:
+            overhang = stem_overhang(strokes)
+            if overhang is not None and overhang <= 0.04:
                 continue
         examples.append((label, strokes))
     return examples
@@ -135,7 +127,7 @@ def train(
     x, slanted, y, synthetic_start, fixed_count = _prepare_corpus(
         uji_fit, pen_fit, filter_k_overhang=filter_k_overhang
     )
-    model = Network(classes=len(SYMBOLS), channels=24, features=160)
+    model = CNN(classes=len(SYMBOLS), channels=24, features=160)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.002)
     schedule_epochs = max(48, epochs) if full_train else epochs
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, schedule_epochs, eta_min=0.00015)

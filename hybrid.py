@@ -5,12 +5,10 @@ from string import digits
 
 import numpy as np
 
-from alphabets import CYRILLIC
 from recognizer import SYMBOL_MIN_SPAN, Guides, Probabilities, Recognizer, Strokes
 from trajectory import TrajectoryRecognizer
 
 FREE_TRAJECTORY_WEIGHT = 0.5
-CYRILLIC_TRAJECTORY_WEIGHT = 0.5
 GUIDED_TRAJECTORY_WEIGHT = 0.4
 
 
@@ -38,15 +36,12 @@ def combine(image: Probabilities, trajectory: Probabilities, trajectory_weight: 
 
 
 class HybridRecognizer:
-    # Calibrated on fused scores so only the K/k probability split changes.
-    k_case_coefficients = (-0.01133654, -1.83689807, 0.87935124, 0.89411939)
-
     def __init__(
         self,
         image: Recognizer,
         trajectory: TrajectoryRecognizer,
         *,
-        free_weight: float | None = None,
+        free_weight: float = FREE_TRAJECTORY_WEIGHT,
         guided_weight: float | None = None,
         protect_small_digits: bool = True,
     ) -> None:
@@ -55,28 +50,13 @@ class HybridRecognizer:
         self.trajectory = trajectory
         if self.alphabet != trajectory.alphabet:
             raise ValueError(f"{image.path}, {trajectory.path}: метки моделей CNN и GRU не совпадают")
-        if free_weight is None:
-            free_weight = CYRILLIC_TRAJECTORY_WEIGHT if self.alphabet == CYRILLIC else FREE_TRAJECTORY_WEIGHT
         validate_weight(free_weight)
         self.free_weight = free_weight
         if guided_weight is None:
-            guided_weight = (
-                float(trajectory.weights.get("guided_weight", GUIDED_TRAJECTORY_WEIGHT))
-                if self.alphabet == CYRILLIC
-                else GUIDED_TRAJECTORY_WEIGHT
-            )
+            guided_weight = float(trajectory.weights.get("guided_weight", GUIDED_TRAJECTORY_WEIGHT))
         validate_weight(guided_weight)
         self.guided_weight = guided_weight
         self.protect_small_digits = protect_small_digits
-
-    @property
-    def has_free_head(self) -> bool:
-        return self.image.has_free_head and self.trajectory.has_free_head
-
-    def free_probabilities(self, strokes: Strokes) -> Probabilities:
-        image = self.image.free_probabilities(strokes)
-        weight = self.small_digit_weight(strokes, image, self.free_weight)
-        return combine(image, self.trajectory.free_probabilities(strokes), weight) if weight else image
 
     def small_digit_weight(self, strokes: Strokes, image: Probabilities, weight: float) -> float:
         """Adjust a candidate trajectory weight when the image model prefers a small digit."""
@@ -95,10 +75,7 @@ class HybridRecognizer:
             alphabet = self.alphabet
         image = self.image.predict_probabilities(strokes, alphabet, guides=guides)
         weight = self.free_weight if guides is None else self.guided_weight
-        digit_protection = alphabet == self.alphabet
-        if self.alphabet == CYRILLIC:
-            digit_protection = guides is None and alphabet in (self.alphabet, digits)
-        if digit_protection:
+        if guides is None and alphabet in (self.alphabet, digits):
             weight = self.small_digit_weight(strokes, image, weight)
         if not weight:
             return image

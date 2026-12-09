@@ -8,6 +8,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
+from itertools import pairwise
 from math import cos, hypot, isfinite, pi, sin
 from pathlib import Path
 from random import Random
@@ -63,7 +64,7 @@ def read_records(path: Path) -> Iterable[Record]:
             try:
                 data = json.loads(line.decode("utf-8"))
                 if not isinstance(data, dict):
-                    raise ValueError("ожидается объект JSON")
+                    raise TypeError("ожидается объект JSON")
                 row = Record(**data)
                 if not isinstance(row.label, str) or len(row.label) != 1 or row.label not in CLASSES:
                     raise ValueError(f"неизвестная метка {row.label!r}")
@@ -147,7 +148,7 @@ def _path(spec, density, rng):
             nodes.insert(0, points[-1])
         elif not points:
             points.append(nodes[0])
-        for i, (start, end) in enumerate(zip(nodes, nodes[1:])):
+        for i, (start, end) in enumerate(pairwise(nodes)):
             count = max(
                 1, round(hypot(end[0] - start[0], end[1] - start[1]) * density * rng.uniform(0.72, 1.28))
             )

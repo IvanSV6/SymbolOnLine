@@ -24,11 +24,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from alphabets import CYRILLIC, CYRILLIC_GROUPS, LATIN_GROUPS, SYMBOLS, WRITING_GUIDES
+from alphabets import CYRILLIC_PROFILE, LATIN, PROFILES, WRITING_GUIDES
 from hybrid import HybridRecognizer
-from recognizer import MODEL as SYMBOLS_MODEL
-from recognizer import MODELS_DIR, Point, RankedAnswers, Recognizer, draw_stroke, recognize_answers
-from trajectory import MODEL as TRAJECTORY_MODEL
+from recognizer import Point, RankedAnswers, Recognizer, draw_stroke, recognize_answers
 from trajectory import TrajectoryRecognizer
 
 WORKSPACE_STYLE = """
@@ -200,15 +198,13 @@ class DrawingCanvas(QWidget):
 
 
 class MainWindow(QWidget):
-    def __init__(self, symbols_model=SYMBOLS_MODEL, trajectory_model=TRAJECTORY_MODEL) -> None:
+    def __init__(self, symbols_model=LATIN.image, trajectory_model=LATIN.trajectory) -> None:
         super().__init__()
         self.setObjectName("workspace")
         self.setWindowTitle("Распознавание символов")
-        self.recognizer = Recognizer(symbols_model)
-        if self.recognizer.alphabet != SYMBOLS:
-            raise ValueError(f"{symbols_model}: для режима «Латиница» нужна модель латиницы")
+        self.recognizer = self.load_image(LATIN, symbols_model)
         self.image_models = {0: self.recognizer}
-        self.trajectory_paths = (trajectory_model, MODELS_DIR / "cyrillic_trajectory.npz")
+        self.trajectory_paths = (trajectory_model, CYRILLIC_PROFILE.trajectory)
         self.trajectory_models = {}
         self.language_index = 0
         self.guide_preferences = [False, False]
@@ -274,7 +270,7 @@ class MainWindow(QWidget):
         options.setSpacing(17)
 
         self.language = QComboBox(toolbar)
-        self.language.addItems(["Латиница", "Кириллица"])
+        self.language.addItems([profile.name for profile in PROFILES])
         self.language.hide()
         alphabet_selector = QWidget()
         alphabet_selector.setAccessibleName("Алфавит")
@@ -302,7 +298,7 @@ class MainWindow(QWidget):
         self.group.setAccessibleName("Группа символов")
         self.group.setMinimumWidth(143)
         self.group.setFixedHeight(34)
-        for name, alphabet in LATIN_GROUPS.items():
+        for name, alphabet in LATIN.groups.items():
             self.group.addItem(name, alphabet)
         self.model = ToolbarComboBox()
         self.model.setAccessibleName("Модель распознавания")
@@ -414,20 +410,25 @@ class MainWindow(QWidget):
         self.probability_panel.hide()
         self._set_status()
 
+    @staticmethod
+    def load_image(profile, path):
+        image = Recognizer(path)
+        if image.alphabet != profile.labels:
+            raise ValueError(f"{path}: метки модели не соответствуют алфавиту «{profile.name}»")
+        return image
+
     def change_language(self, index: int) -> None:
+        profile = PROFILES[index]
         if index not in self.image_models:
-            path = MODELS_DIR / "cyrillic_symbols.npz"
             try:
-                image = Recognizer(path)
-                if image.alphabet != CYRILLIC:
-                    raise ValueError(f"{path}: для режима «Кириллица» нужна модель кириллицы")
+                image = self.load_image(profile, profile.image)
             except (OSError, ValueError) as error:
                 with QSignalBlocker(self.language):
                     self.language.setCurrentIndex(self.language_index)
-                self._set_status(f"Не удалось загрузить модель кириллицы. {error}")
+                self._set_status(f"Не удалось загрузить модель «{profile.name}». {error}")
                 return
             self.image_models[index] = image
-        previous = self.group.currentText()
+        previous = self.group.currentIndex()
         self.group_preferences[self.language_index] = previous
         self.language_index = index
         self.recognizer = self.image_models[index]
@@ -436,14 +437,12 @@ class MainWindow(QWidget):
             self.guide_toggle.setChecked(self.guide_preferences[index])
         self.canvas.guides = WRITING_GUIDES if self.guide_toggle.isChecked() else None
         self.canvas.update()
-        if previous in ("A–Z", "a–z"):
-            previous = "Буквы"
-        groups = CYRILLIC_GROUPS if index == 1 else LATIN_GROUPS
         with QSignalBlocker(self.group):
             self.group.clear()
-            for name, alphabet in groups.items():
+            for name, alphabet in profile.groups.items():
                 self.group.addItem(name, alphabet)
-            self.group.setCurrentText(self.group_preferences[index] or previous)
+            saved = self.group_preferences[index]
+            self.group.setCurrentIndex(previous if saved is None else saved)
         self.change_model(self.model.currentIndex())
 
     def toggle_guides(self, enabled: bool) -> None:
@@ -540,8 +539,8 @@ class MainWindow(QWidget):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="SymbolOnLine")
-    parser.add_argument("--symbols-model", type=Path, default=SYMBOLS_MODEL)
-    parser.add_argument("--trajectory-model", type=Path, default=TRAJECTORY_MODEL)
+    parser.add_argument("--symbols-model", type=Path, default=LATIN.image)
+    parser.add_argument("--trajectory-model", type=Path, default=LATIN.trajectory)
     args, qt_options = parser.parse_known_args()
     app = QApplication([sys.argv[0], *qt_options])
     app.setApplicationName("SymbolOnLine")

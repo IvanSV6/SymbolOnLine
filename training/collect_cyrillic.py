@@ -9,7 +9,15 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QLockFile, QPointF, QProcess, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
+from PySide6.QtGui import (
+    QColor,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -137,7 +145,7 @@ class Collector(QWidget):
         self.author = QLineEdit()
         self.author.setPlaceholderText("Ваше имя или постоянный псевдоним")
         self.mode = QComboBox()
-        self.mode.addItem("Только уникальные кириллические (48)", UNIQUE_LETTERS)
+        self.mode.addItem(f"Только уникальные кириллические ({len(set(UNIQUE_LETTERS))})", UNIQUE_LETTERS)
         self.mode.addItem("Все 66 букв", LETTERS)
         self.mode.addItem("Все 92 символа", CYRILLIC)
         self.guide_toggle = QCheckBox("С разлиновкой")

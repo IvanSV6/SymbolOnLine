@@ -7,29 +7,14 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
-from torch.nn.utils.rnn import pad_sequence
 
 from alphabets import SYMBOLS, WRITING_GUIDES
 from recognizer import SYMBOL_MIN_SPAN, guide_features
 from training.model_export import CANDIDATES, export_archive
+from training.networks import GRU
 from training.split import split_pendigits, split_uji
 from training.train_guides import scale_output
 from trajectory import MODEL, STEP, TrajectoryRecognizer, trajectory_features
-
-
-class Network(nn.Module):
-    def __init__(self, classes=len(SYMBOLS)):
-        super().__init__()
-        self.gru = nn.GRU(5, 64, batch_first=True)
-        self.head = nn.Linear(64, classes)
-
-    def features(self, sequences):
-        padded = pad_sequence(sequences, batch_first=True)
-        states, _ = self.gru(padded)
-        return states[range(len(sequences)), [len(s) - 1 for s in sequences]]
-
-    def forward(self, sequences):
-        return self.head(self.features(sequences))
 
 
 def _prepare_corpus(uji_fit, uji_val, pen_fit, pen_val):
@@ -80,7 +65,7 @@ def train(pen_archive, uji_archive, output, *, epochs=48, full_train=False):
     sequences, labels, geometry, fit, valid, pen_start, pen_end = _prepare_corpus(
         uji_fit, uji_val, pen_fit, pen_val
     )
-    model = Network()
+    model = GRU(len(SYMBOLS))
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.003)
     loss_fn = nn.CrossEntropyLoss()
 

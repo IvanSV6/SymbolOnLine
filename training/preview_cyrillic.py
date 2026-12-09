@@ -12,7 +12,16 @@ if __package__ in (None, ""):
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QGuiApplication,
+    QImage,
+    QPainter,
+    QPen,
+    QPolygonF,
+)
 
 from alphabets import CYRILLIC
 from recognizer import SYMBOL_MIN_SPAN, draw_stroke, normalized_strokes, rasterize

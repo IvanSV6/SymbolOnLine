@@ -13,9 +13,8 @@ from recognizer import SYMBOL_MIN_SPAN, Recognizer, rasterize
 from training.cyrillic_data import CLASSES, CUSTOM_DIR, DATA_DIR
 from training.cyrillic_guides import load_partitions
 from training.model_export import CANDIDATES, export_archive
-from training.train_symbols import Network as CNN
+from training.networks import CNN, GRU
 from training.train_symbols import augment
-from training.train_trajectory import Network as GRU
 from trajectory import TrajectoryRecognizer, trajectory_features
 
 STEP = 1 / 16

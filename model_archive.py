@@ -27,25 +27,13 @@ def parameter(weights, path, key, shape):
     return array
 
 
-def read_alphabet(weights, path, *allowed, key="labels"):
-    labels = weights.get(key)
+def read_alphabet(weights, path, *allowed):
+    labels = weights.get("labels")
     if labels is not None and labels.ndim == 1 and labels.dtype.kind == "U":
         for alphabet in allowed:
             if np.array_equal(labels, list(alphabet)):
                 return alphabet
-    raise ValueError(f"{path}: неверный состав или порядок меток {key}")
-
-
-def validate_free_head(weights, path, input_size, alphabet):
-    if any(key.startswith("free.") for key in weights):
-        read_alphabet(weights, path, alphabet, key="free.labels")
-        classes = len(alphabet)
-        parameter(weights, path, "free.head.weight", (classes, input_size))
-        parameter(weights, path, "free.head.bias", (classes,))
-        hidden, _ = parameter(weights, path, "free.hidden.weight", (None, input_size)).shape
-        parameter(weights, path, "free.hidden.bias", (hidden,))
-        parameter(weights, path, "free.output.weight", (classes, hidden))
-        parameter(weights, path, "free.output.bias", (classes,))
+    raise ValueError(f"{path}: неверный состав или порядок меток labels")
 
 
 def validate_guide_branch(weights, path, alphabet, hidden_layer, output_layer):

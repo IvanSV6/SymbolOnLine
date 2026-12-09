@@ -18,7 +18,7 @@ from training.benchmark_handwriting import benchmark, load_samples, print_result
 def baseline():
     source = subprocess.check_output(["git", "show", "9acb4ab:recognizer.py"])
     old = ModuleType("baseline")
-    exec(compile(source, "9acb4ab:recognizer.py", "exec"), old.__dict__)
+    exec(compile(source, "9acb4ab:recognizer.py", "exec"), old.__dict__)  # noqa: S102 - pinned historical classifier from this repository
     model = old.Recognizer()
     model.templates = [
         (label, old.normalize(strokes)) for label, variants in DEMO.items() for strokes in variants

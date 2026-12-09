@@ -7,13 +7,17 @@ from pathlib import Path
 
 import numpy as np
 
-from alphabets import CYRILLIC, CYRILLIC_GROUPS, CYRILLIC_PAIRS, PUNCTUATION
+from alphabets import (
+    CYRILLIC,
+    CYRILLIC_GROUPS,
+    CYRILLIC_PAIRS,
+    CYRILLIC_PROFILE,
+    PUNCTUATION,
+)
 from hybrid import HybridRecognizer, combine
 from recognizer import (
-    MODELS_DIR,
     SYMBOL_MIN_SPAN,
     Recognizer,
-    answer_probabilities,
     rank_answers,
     recognize_answers,
 )
@@ -43,7 +47,7 @@ def tuning_predictions(rows, hybrid):
     results = {key: [] for key in ["CNN", "GRU", *weights]}
     for row in rows:
         image, trajectory = [
-            answer_probabilities(m, row.strokes, CYRILLIC) for m in (hybrid.image, hybrid.trajectory)
+            m.predict_probabilities(row.strokes, CYRILLIC) for m in (hybrid.image, hybrid.trajectory)
         ]
         probabilities = {"CNN": image, "GRU": trajectory}
         for w in weights:
@@ -206,8 +210,8 @@ def guided_report(base, mouse, hybrid):
 
 def main(tune, data=DATA_DIR, custom=CUSTOM_DIR):
     hybrid = HybridRecognizer(
-        Recognizer(MODELS_DIR / "cyrillic_symbols.npz"),
-        TrajectoryRecognizer(MODELS_DIR / "cyrillic_trajectory.npz"),
+        Recognizer(CYRILLIC_PROFILE.image),
+        TrajectoryRecognizer(CYRILLIC_PROFILE.trajectory),
     )
     if tune:
         rows = base_records("val", data)

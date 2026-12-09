@@ -8,9 +8,8 @@ import numpy as np
 import torch
 from torch import nn
 
-from alphabets import SYMBOLS, WRITING_GUIDES
+from alphabets import LATIN, SYMBOLS, WRITING_GUIDES
 from recognizer import (
-    GUIDE_MODEL,
     MODEL,
     SYMBOL_MIN_SPAN,
     Recognizer,
@@ -150,7 +149,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--output",
         type=Path,
-        default=CANDIDATES / GUIDE_MODEL.name,
+        default=CANDIDATES / LATIN.guides.name,
         help="Output NPZ (default: artifacts/candidates/guides.npz)",
     )
     parser.add_argument("--symbols-model", type=Path, default=MODEL)

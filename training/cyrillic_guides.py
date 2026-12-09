@@ -11,7 +11,12 @@ import numpy as np
 
 from alphabets import CYRILLIC_PAIRS, PUNCTUATION, UPPERCASE, WRITING_GUIDES
 from recognizer import guide_features
-from training.cyrillic_data import SPLITS, base_records, custom_records, validate_partitions
+from training.cyrillic_data import (
+    SPLITS,
+    base_records,
+    custom_records,
+    validate_partitions,
+)
 
 REAL_UJI = "UJI · реальные"
 SYNTHETIC = "Синтетика · типографские"

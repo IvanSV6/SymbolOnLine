@@ -10,10 +10,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from alphabets import CYRILLIC, CYRILLIC_PAIRS, PUNCTUATION
+from alphabets import CYRILLIC, CYRILLIC_PAIRS, MODELS_DIR, PUNCTUATION
 from hybrid import HybridRecognizer
 from recognizer import (
-    MODELS_DIR,
     SYMBOL_MIN_SPAN,
     Recognizer,
     click_probabilities,
@@ -203,7 +202,7 @@ def train(data, custom, models, epochs, *, output=CANDIDATES):
     )
     train_rows = list(guided_records(base["train"], mouse["train"], calibration, SEED, case_variants=True))
     valid_rows = list(guided_records(base["val"], mouse["val"], calibration, SEED, case_variants=True))
-    if set(row.label for _, row in train_rows) != set(CYRILLIC):
+    if {row.label for _, row in train_rows} != set(CYRILLIC):
         raise ValueError("Для обучения разлиновки нужны примеры всех 92 классов")
     if not any(source == CASE_VARIANTS for source, _ in valid_rows):
         raise ValueError("Для валидации разлиновки нужны отдельные синтетические профили")

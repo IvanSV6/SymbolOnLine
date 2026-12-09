@@ -1,26 +1,25 @@
 """Online symbol recognition from ordered pen trajectories."""
 
 from pathlib import Path
+from string import digits
 
 import numpy as np
 
-from alphabets import CYRILLIC, FREE_SYMBOLS, PUNCTUATION, SYMBOLS
-from model_archive import parameter, read_alphabet, read_archive, validate_free_head, validate_guide_branch
+from alphabets import BY_LABELS, LATIN, PUNCTUATION
+from model_archive import parameter, read_alphabet, read_archive, validate_guide_branch
 from recognizer import (
-    MODELS_DIR,
     SYMBOL_MIN_SPAN,
     Guides,
     Probabilities,
     Strokes,
     click_probabilities,
-    free_case_scores,
     guide_features,
     normalized_strokes,
     period_probabilities,
     softmax_probabilities,
 )
 
-MODEL = MODELS_DIR / "trajectory.npz"
+MODEL = LATIN.trajectory
 STEP = 1 / 32
 
 
@@ -49,7 +48,7 @@ class TrajectoryRecognizer:
     def __init__(self, path: str | Path = MODEL) -> None:
         self.path = path
         self.weights = w = read_archive(path)
-        self.alphabet = read_alphabet(w, path, SYMBOLS, CYRILLIC)
+        self.alphabet = read_alphabet(w, path, *BY_LABELS)
         gates, size = parameter(w, path, "gru.weight_hh_l0", (None, None)).shape
         if gates != 3 * size:
             raise ValueError(f"{path}: неверная форма параметра gru.weight_hh_l0")
@@ -62,20 +61,11 @@ class TrajectoryRecognizer:
             raise ValueError(f"{path}: параметр min_span должен быть неотрицательным")
         if parameter(w, path, "step", ()) <= 0:
             raise ValueError(f"{path}: параметр step должен быть положительным")
-        validate_free_head(w, path, size, FREE_SYMBOLS if self.alphabet == SYMBOLS else "")
         has_guides = any(key.startswith("guide.") for key in w)
-        if (
-            self.alphabet == SYMBOLS
-            or has_guides
-            or w.keys() & {"strength", "guided_weight", "guide_groups", "group_strengths"}
-        ):
+        if has_guides or w.keys() & {"strength", "guided_weight", "guide_groups", "group_strengths"}:
             validate_guide_branch(w, path, self.alphabet, "guide.0", "guide.2")
         if "guided_weight" in w and not 0 <= parameter(w, path, "guided_weight", ()) <= 1:
             raise ValueError(f"{path}: параметр guided_weight должен быть от 0 до 1")
-
-    @property
-    def has_free_head(self) -> bool:
-        return "free.labels" in self.weights
 
     def hidden_state(self, features: np.ndarray) -> np.ndarray:
         w = self.weights
@@ -94,17 +84,6 @@ class TrajectoryRecognizer:
     def scores(self, features: np.ndarray) -> np.ndarray:
         return self.weights["head.weight"] @ self.hidden_state(features) + self.weights["head.bias"]
 
-    def free_probabilities(self, strokes: Strokes) -> Probabilities:
-        w = self.weights
-        click = click_probabilities(strokes, FREE_SYMBOLS)
-        if click is not None:
-            return click
-        features = trajectory_features(strokes, float(w["min_span"]), float(w["step"]))
-        if len(features) == 1:
-            return period_probabilities(FREE_SYMBOLS)
-        scores = free_case_scores(self.hidden_state(features), w)
-        return softmax_probabilities(scores, w["free.labels"], FREE_SYMBOLS)
-
     def predict_probabilities(
         self, strokes: Strokes, alphabet: str | None = None, *, guides: Guides | None = None
     ) -> Probabilities:
@@ -119,7 +98,7 @@ class TrajectoryRecognizer:
         scores = self.scores(features)
         if len(features) == 1 and alphabet in (self.alphabet, PUNCTUATION):
             return period_probabilities(alphabet)
-        if guides is not None and (self.alphabet != CYRILLIC or "guide.0.weight" in w):
+        if guides is not None and alphabet != digits and "guide.0.weight" in w:
             geometry = guide_features(strokes, guides)
             hidden = np.maximum(0, w["guide.0.weight"] @ geometry + w["guide.0.bias"])
             scores += w["strength"] * (w["guide.2.weight"] @ hidden + w["guide.2.bias"])

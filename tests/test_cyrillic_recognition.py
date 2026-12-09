@@ -11,21 +11,23 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
+from alphabets import CYRILLIC, CYRILLIC_GROUPS, MODELS_DIR, WRITING_GUIDES
 from hybrid import HybridRecognizer
 from main import MainWindow
 from recognizer import (
-    CYRILLIC,
-    CYRILLIC_GROUPS,
-    MODELS_DIR,
-    WRITING_GUIDES,
     Recognizer,
-    answer_probabilities,
     rank_answers,
     rasterize,
 )
 from samples import DEMO
 from training.benchmark_cyrillic import predictions
-from training.cyrillic_data import Record, _synthetic_strokes, base_records, custom_records, write_records
+from training.cyrillic_data import (
+    Record,
+    _synthetic_strokes,
+    base_records,
+    custom_records,
+    write_records,
+)
 from trajectory import TrajectoryRecognizer, trajectory_features
 
 
@@ -86,13 +88,13 @@ class CyrillicRecognitionTests(unittest.TestCase):
             self.assertEqual(model.alphabet, CYRILLIC)
             for alphabet in CYRILLIC_GROUPS.values():
                 with self.subTest(model=type(model).__name__, alphabet=alphabet):
-                    scores = answer_probabilities(model, drawing, alphabet)
+                    scores = model.predict_probabilities(drawing, alphabet)
                     self.assertEqual(set(scores), set(alphabet))
                     self.assertAlmostEqual(sum(scores.values()), 1)
-                    guided = answer_probabilities(model, drawing, alphabet, guides=WRITING_GUIDES)
+                    guided = model.predict_probabilities(drawing, alphabet, guides=WRITING_GUIDES)
                     self.assertEqual(set(guided), set(alphabet))
                     self.assertAlmostEqual(sum(guided.values()), 1)
-                    self.assertNotEqual(scores, guided)
+                    self.assertEqual(scores == guided, alphabet == digits and model is not self.hybrid)
             for group in ("Все символы", "Знаки"):
                 for guides in (None, WRITING_GUIDES):
                     click = model.predict_probabilities([[(41, 90)]], CYRILLIC_GROUPS[group], guides=guides)
@@ -128,7 +130,7 @@ class CyrillicRecognitionTests(unittest.TestCase):
                 with self.subTest(label=label):
                     scores = self.hybrid.predict_probabilities(drawing, digits)
                     self.assertEqual(max(scores, key=scores.get), label)
-                    self.assertEqual(rank_answers(answer_probabilities(self.hybrid, drawing))[0][0], (label,))
+                    self.assertEqual(rank_answers(self.hybrid.predict_probabilities(drawing))[0][0], (label,))
 
     def test_same_contour_can_give_either_case(self):
         top, baseline = WRITING_GUIDES
@@ -198,6 +200,20 @@ class CyrillicRecognitionTests(unittest.TestCase):
         self.assertEqual(window.canvas.strokes, [])
         self.assertEqual(window.result.text(), "—")
 
+    def test_window_groups_and_first_language_switch(self):
+        for latin, cyrillic in (("A–Z", "А–Я"), ("a–z", "а–я")):
+            with self.subTest(group=latin):
+                window = MainWindow()
+                self.addCleanup(window.close)
+                names = ["Все символы", "Буквы", "A–Z", "a–z", "Цифры", "Знаки"]
+                self.assertEqual([window.group.itemText(i) for i in range(window.group.count())], names)
+                window.group.setCurrentText(latin)
+                window.language.setCurrentIndex(1)
+                names[2:4] = ["А–Я", "а–я"]
+                self.assertEqual([window.group.itemText(i) for i in range(window.group.count())], names)
+                self.assertEqual(window.group.currentText(), cyrillic)
+                self.assertIn("Ё" if latin == "A–Z" else "ё", window.group.currentData())
+
     def test_window_caches_models_and_restores_groups_per_language(self):
         with patch("model_archive.np.load", wraps=np.load) as load:
             window = MainWindow()
@@ -208,9 +224,9 @@ class CyrillicRecognitionTests(unittest.TestCase):
             window.canvas.strokes = [[(80, 120), (120, 170), (90, 200)]]
             window.recognize()
             window.language.setCurrentIndex(1)
-            self.assertEqual(window.group.currentText(), "Буквы")
-            window.group.setCurrentText("Цифры")
+            self.assertEqual(window.group.currentText(), "а–я")
             window.guide_toggle.setChecked(True)
+            window.group.setCurrentText("Цифры")
             for _ in range(2):
                 window.language.setCurrentIndex(0)
                 self.assertEqual(window.group.currentText(), "a–z")
@@ -239,6 +255,7 @@ class CyrillicRecognitionTests(unittest.TestCase):
     def test_window_recalculates_cyrillic_without_loading_latin_guides(self):
         window = MainWindow()
         self.addCleanup(window.close)
+        window.recognizer.guide_path = Path("missing-latin-guides.npz")
         window.language.setCurrentText("Кириллица")
         window.model.setCurrentText("Гибридная")
         window.canvas.strokes = [
@@ -249,14 +266,13 @@ class CyrillicRecognitionTests(unittest.TestCase):
         ]
         window.recognize()
         self.assertEqual(window.result.text(), "О/о")
-        with patch("recognizer.GUIDE_MODEL", Path("missing-latin-guides.npz")):
-            window.guide_toggle.setChecked(True)
-            self.assertEqual(window.canvas.guides, WRITING_GUIDES)
-            self.assertEqual(window.result.text(), "о")
-            window.language.setCurrentText("Латиница")
-            self.assertFalse(window.guide_toggle.isChecked())
-            window.language.setCurrentText("Кириллица")
-            self.assertTrue(window.guide_toggle.isChecked())
-            self.assertEqual(window.result.text(), "о")
-            window.guide_toggle.setChecked(False)
-            self.assertEqual(window.result.text(), "О/о")
+        window.guide_toggle.setChecked(True)
+        self.assertEqual(window.canvas.guides, WRITING_GUIDES)
+        self.assertEqual(window.result.text(), "о")
+        window.language.setCurrentText("Латиница")
+        self.assertFalse(window.guide_toggle.isChecked())
+        window.language.setCurrentText("Кириллица")
+        self.assertTrue(window.guide_toggle.isChecked())
+        self.assertEqual(window.result.text(), "о")
+        window.guide_toggle.setChecked(False)
+        self.assertEqual(window.result.text(), "О/о")
