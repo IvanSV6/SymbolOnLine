@@ -8,14 +8,14 @@ import sys
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
-from itertools import pairwise
-from math import cos, hypot, isfinite, pi, sin
+from math import hypot, isfinite
 from pathlib import Path
 from random import Random
 from statistics import median
 from string import digits
 from tempfile import NamedTemporaryFile
 from unicodedata import normalize
+from warnings import warn
 from zipfile import ZipFile
 
 import numpy as np
@@ -26,7 +26,8 @@ if __package__ in (None, ""):
 
 from alphabets import CYRILLIC as CLASSES
 from alphabets import PUNCTUATION
-from training.cyrillic_glyphs import GLYPHS, LETTERS, SEMI_PRINT
+from training import corpora
+from training.cyrillic_geometry import GLYPHS, LETTERS, synthetic_strokes
 
 UJI_LETTERS = dict(zip("АВЕКМНОРСТХаекорсух", "ABEKMHOPCTXaekopcyx", strict=True))
 UNIQUE_LETTERS = "".join(label for label in LETTERS if label not in UJI_LETTERS)
@@ -133,98 +134,6 @@ def write_records(path: Path, rows: Iterable[Record]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _interpolate(start, end, before, after, t):
-    return tuple(
-        b + 0.5 * t * ((c - a) + t * (2 * a - 5 * b + 4 * c - d + t * (3 * b - a - 3 * c + d)))
-        for a, b, c, d in zip(before, start, end, after)
-    )
-
-
-def _path(spec, density, rng):
-    points = []
-    for token in spec.split():
-        nodes = [tuple(int(axis, 16) for axis in pair) for pair in re.findall("..", token.lstrip("~"))]
-        if points and points[-1] != nodes[0]:
-            nodes.insert(0, points[-1])
-        elif not points:
-            points.append(nodes[0])
-        for i, (start, end) in enumerate(pairwise(nodes)):
-            count = max(
-                1, round(hypot(end[0] - start[0], end[1] - start[1]) * density * rng.uniform(0.72, 1.28))
-            )
-            before, after = nodes[max(i - 1, 0)], nodes[min(i + 2, len(nodes) - 1)]
-            for j in range(1, count + 1):
-                t = j / count
-                if token.startswith("~"):
-                    points.append(_interpolate(start, end, before, after, t))
-                else:
-                    points.append(tuple(a + (b - a) * t for a, b in zip(start, end)))
-    return points
-
-
-def _oval(density, rng, *, wide):
-    radius_x, radius_y = (4.7, 4.35) if wide else (4.4, 4.8)
-    count = max(32, round(2 * pi * 4.5 * density * rng.uniform(0.85, 1.15)))
-    start = rng.uniform(-pi / 2, -pi / 4)
-    angles = [start + 2 * pi * i / count for i in range(count)]
-    points = [(6 + radius_x * cos(angle), 8 + radius_y * sin(angle)) for angle in angles]
-    return points + points[:1]
-
-
-def _synthetic_strokes(label, style, profile, rng):
-    width, height, slant, density, wave, reverse, reorder = profile
-    spec = GLYPHS[label][style == "cursive"]
-    if style == "semi-print":
-        spec = SEMI_PRINT.get(label, spec)
-    if label in "Гг" and reorder and style != "cursive":
-        spec = GLYPHS[label][0] if style == "semi-print" else SEMI_PRINT[label]
-    if spec is None:
-        paths = [_oval(density, rng, wide=style == "semi-print")]
-    else:
-        paths = [_path(stroke, density, rng) for stroke in spec.split("/")]
-    if spec is not None and style == "semi-print":
-        paths = [
-            [
-                path[0],
-                *[
-                    tuple((a + 2 * b + c) / 4 for a, b, c in zip(left, mid, right))
-                    for left, mid, right in zip(path, path[1:], path[2:])
-                ],
-                path[-1],
-            ]
-            if len(path) > 2
-            else path
-            for path in paths
-        ]
-    # Alternate familiar orders for crosses, parallel stems and bowl/stem forms.
-    if reorder and label in "ВЕЁЖКНТХШЫЮжкнх" and len(paths) > 1:
-        paths[0], paths[1] = paths[1], paths[0]
-    if reverse and label in "АИОРТХо0-":
-        paths[0].reverse()
-
-    stretch_x = width * rng.uniform(0.93, 1.07)
-    stretch_y = height * rng.uniform(0.95, 1.05)
-    offset_x, offset_y = rng.uniform(-12, 12), rng.uniform(-8, 8)
-    strokes = []
-    for path in paths:
-        join_x, join_y = rng.uniform(-0.13, 0.13), rng.uniform(-0.13, 0.13)
-        phase = rng.uniform(0, 2 * pi)
-        vertical_period = 2 * pi if path[0] == path[-1] else pi
-        stroke = []
-        for i, (x, y) in enumerate(path):
-            position = i / max(1, len(path) - 1)
-            dx = join_x + wave * sin(phase + 2 * pi * position)
-            dy = join_y + wave * sin(phase + vertical_period * position)
-            stroke.append(
-                (
-                    round(150 + offset_x + 14 * (stretch_x * (x + dx) + slant * (8 - y)), 2),
-                    round(200 + offset_y + 14 * stretch_y * (y - 10 + dy), 2),
-                )
-            )
-        strokes.append(stroke)
-    return strokes
-
-
 def synthetic_records(seed=42, repeats=2) -> Iterable[Record]:
     # Each style occurs in every split through distinct, stable writer profiles.
     for style_index, style in enumerate(STYLES):
@@ -246,7 +155,7 @@ def synthetic_records(seed=42, repeats=2) -> Iterable[Record]:
                 for _ in range(repeats):
                     yield Record(
                         label,
-                        _synthetic_strokes(label, style, profile, rng),
+                        synthetic_strokes(label, style, profile, rng),
                         writer_id,
                         "synthetic",
                         split,
@@ -264,20 +173,17 @@ def _usable(label, strokes):
 
 
 def _archive_records(uji_archive, pendigits_archive):
-    from training import pendigits, uji
-    from training.split import split_pendigits, split_uji
-
     if uji_archive:
         aliases = {latin: cyrillic for cyrillic, latin in UJI_LETTERS.items()}
-        train, val = split_uji(uji_archive)
-        for split, rows in zip(SPLITS, (train, val, uji.writer_records(uji_archive, "tst"))):
+        train, val = corpora.split_uji(uji_archive)
+        for split, rows in zip(SPLITS, (train, val, corpora.uji_writer_records(uji_archive, "tst"))):
             for writer, label, strokes in rows:
                 label = aliases.get(label, label)
                 if label in CLASSES and _usable(label, strokes):
                     yield Record(label, strokes, f"uji:{writer.partition('_')[2]}", "uji", split)
     if pendigits_archive:
-        train, val = split_pendigits(pendigits_archive)
-        for split, rows in zip(SPLITS, (train, val, pendigits.canvas_records(pendigits_archive, "tes"))):
+        train, val = corpora.split_pendigits(pendigits_archive)
+        for split, rows in zip(SPLITS, (train, val, corpora.pendigits_canvas_records(pendigits_archive, "tes"))):
             # The archive numbers writers independently in the two official pools.
             pool = "official-test" if split == "test" else "official-train"
             for writer, label, strokes in rows:
@@ -409,6 +315,15 @@ def validate_partitions(rows):
             raise ValueError(f"Некорректная запись: {row.writer_id}, {row.label!r}")
         if writers.setdefault(row.writer_id, row.split) != row.split:
             raise ValueError(f"Автор {row.writer_id} встречается в нескольких выборках")
+
+
+def load_partitions(directory, custom):
+    base = {split: base_records(split, directory) for split in SPLITS}
+    if not custom.is_dir():
+        warn(f"{custom}: каталог пользовательских записей недоступен или отсутствует", stacklevel=2)
+    mouse = {split: custom_records(split, custom) for split in SPLITS}
+    validate_partitions(row for split in SPLITS for row in base[split] + mouse[split])
+    return base, mouse
 
 
 def build_dataset(

@@ -23,7 +23,7 @@ from training.cyrillic_data import (
     validate_partitions,
     write_records,
 )
-from training.cyrillic_guides import place_on_guides
+from training.cyrillic_geometry import place_on_guides
 from training.preview_cyrillic import alphabet_grid, custom_preview
 
 

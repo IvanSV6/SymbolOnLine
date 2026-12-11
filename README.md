@@ -76,7 +76,7 @@
 .\venv\Scripts\python.exe -m pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
 ```
 
-По умолчанию скрипты обучения сохраняют новые веса в `artifacts/candidates/`. Для публикации укажите `--output` с путём к архиву в `models/`. У `train_cyrillic_guides` этот аргумент задаёт каталог для двух архивов.
+По умолчанию скрипты обучения сохраняют новые веса в `artifacts/candidates/`. Для публикации укажите `--output` с путём к архиву в `models/`. У `training.train_guides cyrillic` этот аргумент задаёт каталог для двух архивов.
 
 Загрузите исходные архивы UJI и Pendigits (UNIPEN) для обоих алфавитов.
 
@@ -90,13 +90,15 @@ curl.exe -fLsS 'https://archive.ics.uci.edu/static/public/81/pen%2Bbased%2Brecog
 **Латиница**
 
 ```powershell
-.\venv\Scripts\python.exe -m training.train_symbols $pendigits $uji
-.\venv\Scripts\python.exe -m training.train_guides $uji --symbols-model artifacts/candidates/symbols.npz
-.\venv\Scripts\python.exe -m training.train_trajectory $pendigits $uji
+.\venv\Scripts\python.exe -m training.train_latin symbols $pendigits $uji
+.\venv\Scripts\python.exe -m training.train_guides latin $uji --symbols-model artifacts/candidates/symbols.npz
+.\venv\Scripts\python.exe -m training.train_latin trajectory $pendigits $uji
 .\venv\Scripts\python.exe -m training.benchmark_handwriting --uji $uji --pendigits $pendigits
 ```
 
 Команда бенчмарка оценивает поставляемые модели. Чтобы проверить кандидатов, передайте пути к ним через `--symbols-model`, `--trajectory-model` и `--guide-model`.
+
+Подкоманда `training.benchmark_handwriting evaluate` оценивает отдельный корпус и поддерживает сравнение с историческим классификатором. Подкоманда `training.benchmark_handwriting tune` подбирает веса гибрида на валидационной выборке. Список аргументов доступен через `--help` после имени подкоманды.
 
 **Кириллица**
 
@@ -104,7 +106,7 @@ curl.exe -fLsS 'https://archive.ics.uci.edu/static/public/81/pen%2Bbased%2Brecog
 .\venv\Scripts\python.exe training/cyrillic_data.py --uji $uji --pendigits $pendigits
 .\venv\Scripts\python.exe -m training.train_cyrillic symbols --epochs 36
 .\venv\Scripts\python.exe -m training.train_cyrillic trajectory --epochs 48
-.\venv\Scripts\python.exe -m training.train_cyrillic_guides --models artifacts/candidates
+.\venv\Scripts\python.exe -m training.train_guides cyrillic --models artifacts/candidates
 .\venv\Scripts\python.exe -m training.benchmark_cyrillic
 ```
 

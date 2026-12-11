@@ -10,11 +10,9 @@ import torch
 from torch.nn import functional as F
 
 from recognizer import SYMBOL_MIN_SPAN, Recognizer, rasterize
-from training.cyrillic_data import CLASSES, CUSTOM_DIR, DATA_DIR
-from training.cyrillic_guides import load_partitions
+from training.cyrillic_data import CLASSES, CUSTOM_DIR, DATA_DIR, load_partitions
 from training.model_export import CANDIDATES, export_archive
-from training.networks import CNN, GRU
-from training.train_symbols import augment
+from training.networks import CNN, GRU, augment
 from trajectory import TrajectoryRecognizer, trajectory_features
 
 STEP = 1 / 16

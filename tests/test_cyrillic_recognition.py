@@ -23,11 +23,11 @@ from samples import DEMO
 from training.benchmark_cyrillic import predictions
 from training.cyrillic_data import (
     Record,
-    _synthetic_strokes,
     base_records,
     custom_records,
     write_records,
 )
+from training.cyrillic_geometry import synthetic_strokes
 from trajectory import TrajectoryRecognizer, trajectory_features
 
 
@@ -135,7 +135,7 @@ class CyrillicRecognitionTests(unittest.TestCase):
     def test_same_contour_can_give_either_case(self):
         top, baseline = WRITING_GUIDES
         for upper in "ОСКПЪЫЬ":
-            strokes = _synthetic_strokes(upper, "print", (1, 1, 0, 2, 0, False, False), Random(2))
+            strokes = synthetic_strokes(upper, "print", (1, 1, 0, 2, 0, False, False), Random(2))
             points = np.concatenate(strokes)
             for label, height in ((upper, 1.20), (upper.lower(), 0.50)):
                 scale = height * (baseline - top) / np.ptp(points[:, 1])

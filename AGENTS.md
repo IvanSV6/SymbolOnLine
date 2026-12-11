@@ -9,7 +9,8 @@
 - `recognizer.py` растеризует штрихи в изображение 32×32. `trajectory.py` строит признаки по упорядоченным штрихам с шагом 1/32 для латиницы и 1/16 для кириллицы. `hybrid.py` объединяет их вероятности. Инференс выполняется на CPU через NumPy.
 - В `models/` по три архива на алфавит. `symbols.npz` и `cyrillic_symbols.npz` содержат CNN, `trajectory.npz` и `cyrillic_trajectory.npz` — GRU с геометрическими ветвями, `guides.npz` и `cyrillic_guides.npz` — геометрические ветви CNN.
 - `samples.py` содержит 20 встроенных начертаний цифр для обучения и проверок.
-- `training/` содержит парсеры Pendigits и UJI Pen Characters, сборку кириллических выборок, обучение и бенчмарки. Сборщик и превью используют PySide6, обучение требует PyTorch. Весовые архивы по умолчанию сохраняются в `artifacts/candidates/`. Для записи в `models/` явно укажи `--output`.
+- `training/corpora.py` читает Pendigits и UJI Pen Characters и разбивает выборки по авторам. `training/cyrillic_data.py` собирает кириллические выборки, а `training/cyrillic_geometry.py` строит синтетические штрихи и размещает их на разлиновке. Сборщик и превью используют PySide6.
+- Обучение требует PyTorch. Весовые архивы по умолчанию сохраняются в `artifacts/candidates/`. Для записи в `models/` явно укажи `--output`.
 
 ## Разлиновка и положение символа
 
@@ -30,3 +31,5 @@
 - Из корня проекта в PowerShell запусти `.\venv\Scripts\python.exe main.py`.
 - После изменений интерфейса проверь рисование, распознавание и очистку холста.
 - Для проверки распознавания и интерфейса запусти `.\venv\Scripts\python.exe -m unittest discover -s tests -v`.
+- Для базовых моделей используй `-m training.train_latin` и `-m training.train_cyrillic` с подкомандами `symbols` и `trajectory`. Для разлиновки используй `-m training.train_guides latin` или `-m training.train_guides cyrillic`.
+- Бенчмарки запускаются через `-m training.benchmark_handwriting` и `-m training.benchmark_cyrillic`. У латинского бенчмарка есть подкоманды `evaluate` и `tune`. Аргументы команд приведены в `README.md`.

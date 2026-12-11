@@ -2,7 +2,6 @@ import contextlib
 import gzip
 import io
 import json
-import sys
 import unittest
 from os import replace as replace_file
 from pathlib import Path
@@ -20,11 +19,9 @@ from recognizer import (
     guide_features,
     load_guide_weights,
 )
-from training import evaluate, pendigits, uji
-from training.cyrillic_data import Record, read_records, write_records
-from training.cyrillic_guides import load_partitions
+from training import benchmark_handwriting, corpora
+from training.cyrillic_data import Record, load_partitions, read_records, write_records
 from training.model_export import export_archive, export_pair
-from training.split import split_by_writer
 from trajectory import MODEL as GRU_MODEL
 from trajectory import TrajectoryRecognizer, trajectory_features
 
@@ -248,7 +245,7 @@ class ValidationTests(unittest.TestCase):
                 with ZipFile(path, "w") as archive:
                     archive.writestr("ujipenchars2.txt", "WORD A trn_UJI_W01-01\n  NUMSTROKES 1\n" + body)
                 with self.assertRaisesRegex(ValueError, f"uji[.]zip/ujipenchars2[.]txt{reason}"):
-                    list(uji.writer_records(path, "trn"))
+                    list(corpora.uji_writer_records(path, "trn"))
 
     def test_pendigits_reports_unfinished_segment_and_coordinates_outside_stroke(self):
         path = self.directory / "pen.zip"
@@ -261,27 +258,27 @@ class ValidationTests(unittest.TestCase):
                 with ZipFile(path, "w") as archive:
                     archive.writestr("pendigits-orig.tra.Z", gzip.compress(prefix + body))
                 with (
-                    patch("training.pendigits.subprocess.check_output", return_value=prefix + body),
+                    patch.object(corpora.subprocess, "check_output", return_value=prefix + body),
                     self.assertRaisesRegex(ValueError, f"pen[.]zip/pendigits-orig[.]tra[.]Z{reason}"),
                 ):
-                    list(pendigits.records(path, "tra"))
+                    list(corpora.pendigits_records(path, "tra"))
 
     def test_writer_split_rejects_empty_data_and_empty_writer(self):
         with self.assertRaisesRegex(ValueError, "как минимум двух авторов"):
-            split_by_writer([])
+            corpora.split_by_writer([])
         with self.assertRaisesRegex(ValueError, "Пустой идентификатор"):
-            split_by_writer([(" ", "А", [[(1, 2)]])])
+            corpora.split_by_writer([(" ", "А", [[(1, 2)]])])
 
     def test_evaluate_rejects_empty_corpora_before_computing_metrics(self):
         for flags in ([], ["--baseline"], ["--uji"]):
-            with self.subTest(flags=flags), patch.object(sys, "argv", ["evaluate", "empty.zip", *flags]):
+            with self.subTest(flags=flags):
                 with (
-                    patch("training.evaluate.uji.records", return_value=[]),
-                    patch("training.evaluate.pendigits.records", return_value=[]),
-                    patch("training.evaluate.pendigits.canvas_records", return_value=[]),
+                    patch.object(corpora, "uji_records", return_value=[]),
+                    patch.object(corpora, "pendigits_records", return_value=[]),
+                    patch.object(corpora, "pendigits_canvas_records", return_value=[]),
                     contextlib.redirect_stderr(io.StringIO()) as stderr,
                     self.assertRaises(SystemExit) as error,
                 ):
-                    evaluate.main()
+                    benchmark_handwriting.main(["evaluate", "empty.zip", *flags])
                 self.assertEqual(error.exception.code, 2)
                 self.assertIn("empty.zip: тестовая выборка пуста", stderr.getvalue())

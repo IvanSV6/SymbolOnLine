@@ -22,8 +22,8 @@ from recognizer import (
     recognize_answers,
 )
 from training.benchmark_metrics import accuracy_and_macro
-from training.cyrillic_data import CUSTOM_DIR, DATA_DIR, base_records
-from training.cyrillic_guides import calibrate, guided_records, load_partitions
+from training.cyrillic_data import CUSTOM_DIR, DATA_DIR, base_records, load_partitions
+from training.cyrillic_geometry import calibrate, guided_records
 from trajectory import TrajectoryRecognizer
 
 
